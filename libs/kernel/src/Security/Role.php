@@ -1,0 +1,22 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Gnango\Kernel\Security;
+
+enum Role: string
+{
+    case ADMIN = 'admin';   // platform operator, no shop
+    case OWNER = 'owner';
+    case VENDOR = 'vendor';
+
+    /** @return list<Permission> */
+    public function permissions(): array
+    {
+        return match ($this) {
+            self::ADMIN => [Permission::SHOPS_MANAGE],
+            self::OWNER => [Permission::CATALOG_READ, Permission::CATALOG_WRITE, Permission::STOCK_READ, Permission::STOCK_WRITE, Permission::SOCIAL_READ, Permission::SOCIAL_WRITE, Permission::SALES_READ, Permission::SALES_WRITE],
+            self::VENDOR => [Permission::CATALOG_READ, Permission::STOCK_READ, Permission::SALES_READ, Permission::SALES_WRITE],
+        };
+    }
+}
