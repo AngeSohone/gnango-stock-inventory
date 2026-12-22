@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Gnango\Inventory\Application;
 
+use Gnango\Inventory\Domain\VariantRef;
+
 interface VariantRefRepository
 {
-    public function save(string $shopId, string $variantId, string $productId, string $sku, string $label): void;
+    public function find(string $shopId, string $variantId): ?VariantRef;
 
-    /** @return array{sku: string, label: string, product_id: string}|null */
-    public function find(string $shopId, string $variantId): ?array;
+    /** Inserts or replaces: catalog announces the whole product each time. */
+    public function save(VariantRef $ref): void;
 }

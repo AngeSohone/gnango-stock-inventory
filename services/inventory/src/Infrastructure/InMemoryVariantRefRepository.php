@@ -5,21 +5,22 @@ declare(strict_types=1);
 namespace Gnango\Inventory\Infrastructure;
 
 use Gnango\Inventory\Application\VariantRefRepository;
+use Gnango\Inventory\Domain\VariantRef;
 
 final class InMemoryVariantRefRepository implements VariantRefRepository
 {
-    /** @var array<string, array{shop: string, sku: string, label: string, product_id: string}> */
+    /** @var array<string, VariantRef> */
     private array $refs = [];
 
-    public function save(string $shopId, string $variantId, string $productId, string $sku, string $label): void
+    public function save(VariantRef $ref): void
     {
-        $this->refs[$variantId] = ['shop' => $shopId, 'sku' => $sku, 'label' => $label, 'product_id' => $productId];
+        $this->refs[$ref->variantId] = $ref;
     }
 
-    public function find(string $shopId, string $variantId): ?array
+    public function find(string $shopId, string $variantId): ?VariantRef
     {
         $ref = $this->refs[$variantId] ?? null;
 
-        return $ref !== null && $ref['shop'] === $shopId ? ['sku' => $ref['sku'], 'label' => $ref['label'], 'product_id' => $ref['product_id']] : null;
+        return $ref !== null && $ref->shopId === $shopId ? $ref : null;
     }
 }

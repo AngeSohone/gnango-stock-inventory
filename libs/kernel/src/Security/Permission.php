@@ -18,7 +18,13 @@ enum Permission: string
     case PROVIDERS_READ = 'catalog.providers.read';
     case PROVIDERS_WRITE = 'catalog.providers.write';
     case STOCK_READ = 'inventory.stock.read';
-    case STOCK_WRITE = 'inventory.stock.write';
+    case STOCK_ADJUST = 'inventory.stock.adjust'; // manual adjustments, losses, validating a count, supplier returns: the owner only
+    case SUPPLY_WRITE = 'inventory.supply.write';
+    case SUPPLY_RECEIVE = 'inventory.supply.receive';
+    case LOCATIONS_MANAGE = 'inventory.locations.manage';
+    case STOCK_COUNT = 'inventory.stock.count'; // start a count and enter quantities
+    case STOCK_TRANSFER = 'inventory.stock.transfer'; // move goods between locations
+    case STOCK_RESERVE = 'inventory.stock.reserve'; // hold units for an order being paid
     case SOCIAL_READ = 'marketing.social.read';
     case SOCIAL_WRITE = 'marketing.social.write';
     case SALES_READ = 'sales.orders.read';

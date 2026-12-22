@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace Gnango\Inventory\Tests;
 
 use Gnango\Inventory\Domain\InsufficientStock;
+use Gnango\Inventory\Domain\InventoryError;
 use Gnango\Inventory\Domain\MovementReason;
 use Gnango\Inventory\Domain\StockItem;
-use Gnango\Kernel\Error\InvalidValue;
 use PHPUnit\Framework\TestCase;
 
 final class StockItemTest extends TestCase
@@ -44,7 +44,7 @@ final class StockItemTest extends TestCase
             $item->apply(-4, MovementReason::LOSS, $this->now);
             self::fail('expected InsufficientStock');
         } catch (InsufficientStock $e) {
-            self::assertSame([409, ['available' => 3, 'requested' => 4]], [$e->status(), $e->details()]);
+            self::assertSame([422, ['available' => 3, 'requested' => 4]], [$e->status(), $e->details()]);
         }
         self::assertSame(3, $item->onHand());
     }
@@ -53,7 +53,7 @@ final class StockItemTest extends TestCase
     {
         $item = $this->item();
         $item->apply(1, MovementReason::SUPPLY, $this->now);
-        $movement = $item->apply(-3, MovementReason::SALE, $this->now, 'order-1', allowNegative: true);
+        $movement = $item->apply(-3, MovementReason::SALE, $this->now, reference: 'order-1', allowNegative: true);
         self::assertSame([-2, -2, 'order-1'], [$item->onHand(), $movement->onHandAfter, $movement->reference]);
         $this->expectException(InsufficientStock::class);
         $item->apply(-1, MovementReason::ADJUSTMENT, $this->now);
@@ -64,10 +64,10 @@ final class StockItemTest extends TestCase
         try {
             $this->item()->apply(1, MovementReason::SALE, $this->now);
             self::fail('expected InvalidValue');
-        } catch (InvalidValue) {
+        } catch (InventoryError) {
             $this->addToAssertionCount(1);
         }
-        $this->expectException(InvalidValue::class);
+        $this->expectException(InventoryError::class);
         MovementReason::manual('sale');
     }
 
@@ -77,7 +77,7 @@ final class StockItemTest extends TestCase
             try {
                 $this->item()->apply($qty, $reason, $this->now);
                 self::fail("{$reason->value} {$qty} should be refused");
-            } catch (InvalidValue) {
+            } catch (InventoryError) {
                 $this->addToAssertionCount(1);
             }
         }

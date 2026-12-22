@@ -10,12 +10,8 @@ use Gnango\Catalog\Infrastructure\DbalCategoryRepository;
 use Gnango\Catalog\Infrastructure\DbalProductRepository;
 use Gnango\Catalog\Infrastructure\DbalProviderRepository;
 use Gnango\Catalog\Infrastructure\DbalShopSettingsRepository;
-use Gnango\Inventory\Application\AdjustStock;
-use Gnango\Inventory\Application\DefaultLocation;
-use Gnango\Inventory\Application\OnProductCreated;
 use Gnango\Inventory\Domain\MovementReason;
-use Gnango\Inventory\Infrastructure\DbalStockRepository;
-use Gnango\Inventory\Infrastructure\DbalVariantRefRepository;
+use Gnango\Inventory\Tests\Integration\Wiring;
 use Gnango\Kernel\Clock\FixedClock;
 use Gnango\Kernel\Messaging\BrokerConsumer;
 use Gnango\Kernel\Messaging\BrokerPublisher;
@@ -58,10 +54,8 @@ final class CatalogToInventoryTest extends TestCase
         $events = ConnectionFactory::create(TestDatabases::create('e2e_events'));
         $clock = new FixedClock(new \DateTimeImmutable('2026-12-05T10:00:00+00:00'));
 
-        $uow = new DbalUnitOfWork($inventory);
-        $variants = new DbalVariantRefRepository($inventory);
-        $stock = new DbalStockRepository($inventory);
-        $registry = new HandlerRegistry(['catalog.product.created.v1' => new OnProductCreated($variants)], $uow, new DbalInbox($inventory), 'inventory');
+        $wiring = new Wiring($inventory, $clock);
+        $registry = new HandlerRegistry($wiring->handlers(), $wiring->uow, new DbalInbox($inventory), 'inventory');
         $consumer = new BrokerConsumer($events, 'inventory', $registry->callables(), retryDelay: 0.0);
         $consumer->start();
 
@@ -80,9 +74,8 @@ final class CatalogToInventoryTest extends TestCase
         self::assertSame(1, (new OutboxRelay($catalog, new BrokerPublisher($events)))->runOnce());
         self::assertSame(1, $consumer->runOnce());
 
-        $adjust = new AdjustStock($stock, new DefaultLocation($stock), $variants, new OutboxEventBus($inventory, $clock, 'inventory'), $clock, $uow);
-        $result = $adjust($owner, $product->variants()[0]->id, 20, MovementReason::OPENING);
-        self::assertSame([20, 'Wax Hollandais - Bleu'], [$result['item']->onHand(), $result['item']->label]);
+        $result = $wiring->stock->adjust($owner, $product->variants()[0]->id, 20, MovementReason::ADJUSTMENT, null, null, null, 'first');
+        self::assertSame([20, 'Wax Hollandais - Bleu'], [$result['body']['item']['on_hand'], $result['body']['item']['label']]);
         $catalog->close();
         $inventory->close();
         $events->close();

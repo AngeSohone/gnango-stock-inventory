@@ -4,12 +4,7 @@ declare(strict_types=1);
 
 namespace Gnango\Tests\Integration;
 
-use Gnango\Inventory\Application\DefaultLocation;
-use Gnango\Inventory\Application\ListStock;
-use Gnango\Inventory\Application\OnOrderPaid;
-use Gnango\Inventory\Application\OnOrderRefunded;
-use Gnango\Inventory\Infrastructure\DbalStockRepository;
-use Gnango\Inventory\Infrastructure\DbalVariantRefRepository as InventoryVariants;
+use Gnango\Inventory\Tests\Integration\Wiring;
 use Gnango\Kernel\Clock\FixedClock;
 use Gnango\Kernel\Messaging\BrokerConsumer;
 use Gnango\Kernel\Messaging\BrokerPublisher;
@@ -78,12 +73,11 @@ final class SalesToInventoryTest extends TestCase
             (new SalesOnProductCreated($salesVariants))($catalogEvent);
         });
 
-        $uow = new DbalUnitOfWork($inventory);
-        $stock = new DbalStockRepository($inventory);
-        $variants = new InventoryVariants($inventory);
-        $uow->transactional(self::SHOP, fn () => (new \Gnango\Inventory\Application\OnProductCreated($variants))($catalogEvent));
+        $wiring = new Wiring($inventory, $clock);
+        $uow = $wiring->uow;
+        $uow->transactional(self::SHOP, fn () => $wiring->handlers()['catalog.product.created.v1'](['data' => $catalogEvent['data'] + ['active' => true]]));
         $registry = new HandlerRegistry(
-            ['sales.order.paid.v1' => new OnOrderPaid($stock, $variants, new DefaultLocation($stock), new OutboxEventBus($inventory, $clock, 'inventory'), $clock), 'sales.order.refunded.v1' => new OnOrderRefunded($stock, $variants, new DefaultLocation($stock), new OutboxEventBus($inventory, $clock, 'inventory'), $clock)],
+            ['sales.order.paid.v1' => $wiring->handlers()['sales.order.paid.v1'], 'sales.order.refunded.v1' => $wiring->handlers()['sales.order.refunded.v1']],
             $uow,
             new DbalInbox($inventory),
             'inventory',
@@ -92,12 +86,7 @@ final class SalesToInventoryTest extends TestCase
         $consumer->start();
 
         // ten in stock (opening), then a seller sells 4 and the sale is paid
-        (new \Gnango\Inventory\Application\AdjustStock($stock, new DefaultLocation($stock), $variants, new OutboxEventBus($inventory, $clock, 'inventory'), $clock, $uow))(
-            new Actor('0192e3a0-0000-7000-8000-000000000002', self::SHOP, Role::OWNER),
-            self::VARIANT,
-            10,
-            \Gnango\Inventory\Domain\MovementReason::OPENING,
-        );
+        $wiring->stock->adjust(new Actor('0192e3a0-0000-7000-8000-000000000002', self::SHOP, Role::OWNER), self::VARIANT, 10, \Gnango\Inventory\Domain\MovementReason::ADJUSTMENT, null, null, null, 'open');
         $orders = new DbalOrderRepository($sales);
         $salesEvents = new OutboxEventBus($sales, $clock, 'sales');
         $numbers = new Numbers(new DbalSequenceRepository($sales));
@@ -115,13 +104,13 @@ final class SalesToInventoryTest extends TestCase
         self::assertSame(1, $consumer->runOnce());
         self::assertSame(0, $consumer->runOnce(), 'nothing is delivered twice');
         $owner = new Actor('0192e3a0-0000-7000-8000-000000000002', self::SHOP, Role::OWNER);
-        self::assertSame(6, (new ListStock($stock, $uow))($owner)[0]->onHand());
+        self::assertSame(6, $wiring->stock->list($owner)[0]->onHand());
 
         // the owner refunds the sale: the four units come back
         (new ManageOrders($orders, $salesProfiles, $salesEvents, $clock, $salesUow))->refund($owner, $order->id, 'goods returned');
         self::assertSame(1, (new OutboxRelay($sales, new BrokerPublisher($events)))->runOnce());
         self::assertSame(1, $consumer->runOnce());
-        $item = (new ListStock($stock, $uow))($owner)[0];
+        $item = $wiring->stock->list($owner)[0];
         self::assertSame(10, $item->onHand());
         $sales->close();
         $inventory->close();

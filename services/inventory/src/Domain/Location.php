@@ -9,7 +9,7 @@ use Gnango\Kernel\Id\Ids;
 
 final readonly class Location
 {
-    public function __construct(public string $id, public string $shopId, public string $name, public bool $isDefault)
+    public function __construct(public string $id, public string $shopId, public string $name, public bool $isDefault, public int $version = 1)
     {
     }
 
@@ -26,6 +26,6 @@ final readonly class Location
     /** @return array<string, mixed> */
     public function toArray(): array
     {
-        return ['id' => $this->id, 'name' => $this->name, 'is_default' => $this->isDefault];
+        return ['id' => $this->id, 'name' => $this->name, 'is_default' => $this->isDefault, 'version' => $this->version];
     }
 }

@@ -5,18 +5,24 @@ declare(strict_types=1);
 namespace Gnango\Inventory\Domain;
 
 use Gnango\Kernel\Event\DomainEvent;
+use Gnango\Kernel\Event\Versioned;
+use Gnango\Kernel\Money\Money;
 
-final readonly class StockChanged implements DomainEvent
+/** The level of a stock line moved (or is announced again): `avg_cost` is what catalog shows the owner as the purchase price. */
+final readonly class StockChanged implements DomainEvent, Versioned
 {
     public function __construct(
         public string $itemId,
         public string $shopId,
+        public int $version,
         public string $variantId,
         public string $locationId,
         public int $delta,
         public string $reason,
         public int $onHand,
         public int $reserved,
+        public ?Money $avgCost,
+        public ?string $reference = null,
     ) {
     }
 
@@ -35,6 +41,11 @@ final readonly class StockChanged implements DomainEvent
         return $this->shopId;
     }
 
+    public function aggregateVersion(): int
+    {
+        return $this->version;
+    }
+
     public function data(): array
     {
         return [
@@ -45,6 +56,8 @@ final readonly class StockChanged implements DomainEvent
             'on_hand' => $this->onHand,
             'reserved' => $this->reserved,
             'available' => $this->onHand - $this->reserved,
+            'avg_cost' => $this->avgCost?->toArray(),
+            'reference' => $this->reference,
         ];
     }
 }
