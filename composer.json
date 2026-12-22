@@ -12,6 +12,7 @@
         "symfony/dotenv": "^7.2",
         "symfony/framework-bundle": "^7.2",
         "symfony/http-client": "^7.2",
+        "symfony/mailer": "^7.2",
         "symfony/runtime": "^7.2",
         "symfony/uid": "^7.2"
     },

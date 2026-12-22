@@ -9,6 +9,7 @@ use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Gnango\Account\Application\PlanCatalogue;
 use Gnango\Account\Application\ShopRepository;
 use Gnango\Account\Domain\Member;
+use Gnango\Account\Domain\PendingPayout;
 use Gnango\Account\Domain\Plan;
 use Gnango\Account\Domain\Shop;
 use Gnango\Account\Domain\SubscriptionStatus;
@@ -19,7 +20,7 @@ use Gnango\Kernel\Security\Role;
 
 final readonly class DbalShopRepository implements ShopRepository
 {
-    private const COLUMNS = 'id, created_at, country, name, slug, currency, tax_bp, languages, return_window_days, delivery_fee, free_delivery_from, express_fee, logo, siret, manual_payments, product_types, version, plan, status, ends_at, subscription_version, stripe_account_id, spi_merchant_id, paypal_merchant_id, period_start, overrides, suspension_reason, suspension_since, suspension_by, suspension_note';
+    private const COLUMNS = 'id, created_at, country, name, slug, currency, tax_bp, languages, return_window_days, delivery_fee, free_delivery_from, express_fee, logo, siret, manual_payments, product_types, version, plan, status, ends_at, subscription_version, stripe_account_id, spi_merchant_id, paypal_merchant_id, period_start, overrides, suspension_reason, suspension_since, suspension_by, suspension_note, pending_provider, pending_account, pending_hash, pending_expires_at, pending_submitted_at, pending_submitted_by, stripe_onboarding_id';
 
     private PlanCatalogue $plans;
 
@@ -126,6 +127,13 @@ final readonly class DbalShopRepository implements ShopRepository
             'suspension_since' => $shop->suspension()?->since->format('Y-m-d H:i:sP'),
             'suspension_by' => $shop->suspension()?->by,
             'suspension_note' => $shop->suspension()?->note,
+            'pending_provider' => $shop->pendingPayout()?->provider,
+            'pending_account' => $shop->pendingPayout()?->accountId,
+            'pending_hash' => $shop->pendingPayout()?->hash,
+            'pending_expires_at' => $shop->pendingPayout()?->expiresAt->format('Y-m-d H:i:sP'),
+            'pending_submitted_at' => $shop->pendingPayout()?->submittedAt->format('Y-m-d H:i:sP'),
+            'pending_submitted_by' => $shop->pendingPayout()?->submittedBy,
+            'stripe_onboarding_id' => $shop->stripeOnboardingId(),
         ];
     }
 
@@ -174,6 +182,7 @@ final readonly class DbalShopRepository implements ShopRepository
         /** @var array<string, bool> $overrides */
         $overrides = json_decode((string) $row['overrides'], true, 4, JSON_THROW_ON_ERROR);
         $plan = Plan::from((string) $row['plan']);
+        $pending = $row['pending_provider'] === null ? null : new PendingPayout((string) $row['pending_provider'], (string) $row['pending_account'], trim((string) $row['pending_hash']), new \DateTimeImmutable((string) $row['pending_expires_at']), new \DateTimeImmutable((string) $row['pending_submitted_at']), (string) $row['pending_submitted_by']);
         $suspension = $row['suspension_reason'] === null ? null : new Suspension(SuspensionReason::from((string) $row['suspension_reason']), new \DateTimeImmutable((string) $row['suspension_since']), (string) $row['suspension_by'], $text($row['suspension_note']));
 
         return Shop::restore(
@@ -206,6 +215,8 @@ final readonly class DbalShopRepository implements ShopRepository
             $row['period_start'] === null ? null : new \DateTimeImmutable((string) $row['period_start']),
             $overrides,
             $suspension,
+            $pending,
+            $text($row['stripe_onboarding_id']),
         );
     }
 }

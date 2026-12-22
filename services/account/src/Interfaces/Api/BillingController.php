@@ -10,6 +10,7 @@ use Gnango\Account\Domain\Plan;
 use Gnango\Kernel\Clock\Clock;
 use Gnango\Kernel\Error\InvalidValue;
 use Gnango\Kernel\Http\GatewayActorResolver;
+use Gnango\Kernel\Http\IfMatch;
 use Gnango\Kernel\Http\JsonBody;
 use Gnango\Kernel\Security\Permission;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -32,7 +33,9 @@ final readonly class BillingController
         $actor = $this->actors->resolve($request);
         $actor->require(Permission::SHOP_READ);
 
-        return new JsonResponse(($this->getShop)($actor, $actor->shop())->subscription($this->clock->now()));
+        $shop = ($this->getShop)($actor, $actor->shop());
+
+        return new JsonResponse($shop->subscription($this->clock->now()), 200, ['ETag' => IfMatch::etag($shop->subscriptionVersion()), 'Cache-Control' => 'no-store']);
     }
 
     #[Route('/billing', methods: ['GET'])]

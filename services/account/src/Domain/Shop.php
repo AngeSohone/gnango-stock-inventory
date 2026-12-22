@@ -54,6 +54,8 @@ final class Shop extends AggregateRoot
         /** @var array<string, bool> a feature an administrator switched on or off for this shop only */
         private array $overrides,
         private ?Suspension $suspension,
+        private ?PendingPayout $pendingPayout = null,
+        private ?string $stripeOnboardingId = null,
     ) {
     }
 
@@ -125,8 +127,10 @@ final class Shop extends AggregateRoot
         ?\DateTimeImmutable $periodStart = null,
         array $overrides = [],
         ?Suspension $suspension = null,
+        ?PendingPayout $pendingPayout = null,
+        ?string $stripeOnboardingId = null,
     ): self {
-        return new self($id, $createdAt, $country, $name, $slug, Currency::from($currency), $taxBp, $languages, $returnWindowDays, $deliveryFee, $freeDeliveryFrom, $expressFee, $logo, $siret, $manualPayments, $productTypes, $members, $version, $spec ?? $plan->defaults(), $status, $endsAt, $subscriptionVersion, $stripeAccountId, $spiMerchantId, $paypalMerchantId, $periodStart, $overrides, $suspension);
+        return new self($id, $createdAt, $country, $name, $slug, Currency::from($currency), $taxBp, $languages, $returnWindowDays, $deliveryFee, $freeDeliveryFrom, $expressFee, $logo, $siret, $manualPayments, $productTypes, $members, $version, $spec ?? $plan->defaults(), $status, $endsAt, $subscriptionVersion, $stripeAccountId, $spiMerchantId, $paypalMerchantId, $periodStart, $overrides, $suspension, $pendingPayout, $stripeOnboardingId);
     }
 
     // -- profile ------------------------------------------------------------------------------------
@@ -593,6 +597,139 @@ final class Shop extends AggregateRoot
         return $this->paypalMerchantId;
     }
 
+    public function pendingPayout(): ?PendingPayout
+    {
+        return $this->pendingPayout;
+    }
+
+    public function stripeOnboardingId(): ?string
+    {
+        return $this->stripeOnboardingId;
+    }
+
+    /** How the shop is paid out, by market (SPI through the BCEAO in the UEMOA, Stripe elsewhere). */
+    public function payoutProvider(): string
+    {
+        return $this->market() === Market::UEMOA ? 'spi' : 'stripe';
+    }
+
+    /**
+     * The owner enters where the shop is paid. With `$confirmation` online payments stop until an owner confirms it from the
+     * link emailed to them (a stolen session cannot redirect the money silently): the new account waits as pending and the
+     * previous one is no longer announced. Returns the link's secret, or null when the account is active at once (no e-mail
+     * could be sent) or nothing changed.
+     */
+    public function submitPayoutAccount(string $accountId, bool $confirmation, string $by, \DateTimeImmutable $now): ?string
+    {
+        $provider = $this->payoutProvider();
+        $account = $provider === 'spi' ? self::spiId($accountId) : self::stripeId($accountId);
+        $current = $provider === 'spi' ? $this->spiMerchantId : $this->stripeAccountId;
+        if ($current === $account) {
+            return null; // unchanged and already active
+        }
+        $secret = null;
+        if ($confirmation) {
+            $secret = rtrim(strtr(base64_encode(random_bytes(18)), '+/', '-_'), '=');
+            $this->pendingPayout = new PendingPayout($provider, $account, hash('sha256', $secret), $now->modify('+24 hours'), $now, $by);
+            $this->activate($provider, null);
+        } else {
+            $this->pendingPayout = null;
+            $this->activate($provider, $account);
+        }
+        ++$this->subscriptionVersion;
+        $this->record(new PayoutAccountSubmitted($this->id, $this->subscriptionVersion, $provider, self::hint($account), $by));
+        $this->recordSubscription($now); // announced: sales stops offering online payment until it is confirmed
+
+        return $secret;
+    }
+
+    /** The owner opened the emailed link: the account becomes active. One use, limited in time. */
+    public function confirmPayoutAccount(string $secret, \DateTimeImmutable $now): void
+    {
+        $pending = $this->pendingPayout;
+        if ($pending === null || $now >= $pending->expiresAt || !hash_equals($pending->hash, hash('sha256', $secret))) {
+            throw new InvalidValue('this confirmation link is not valid any more: enter the account again', 'token');
+        }
+        $this->pendingPayout = null;
+        $this->activate($pending->provider, $pending->accountId);
+        ++$this->subscriptionVersion;
+        $this->recordSubscription($now);
+    }
+
+    /** Gnango created the shop's Stripe account itself: it is kept, off until the owner finishes Stripe's form. */
+    public function attachStripeAccount(string $accountId, \DateTimeImmutable $now): void
+    {
+        if ($this->payoutProvider() !== 'stripe') {
+            throw new InvalidValue('this shop is paid through SPI, not Stripe', 'stripe');
+        }
+        $this->stripeOnboardingId = self::stripeId($accountId);
+        ++$this->subscriptionVersion;
+        $this->recordSubscription($now);
+    }
+
+    /** Stripe says the account can take payments: card payments turn on. */
+    public function activateStripeAccount(\DateTimeImmutable $now): void
+    {
+        if ($this->stripeOnboardingId === null && $this->stripeAccountId === null) {
+            throw new InvalidValue('no Stripe account yet', 'stripe');
+        }
+        if ($this->stripeAccountId !== null && ($this->stripeOnboardingId === null || $this->stripeOnboardingId === $this->stripeAccountId)) {
+            return;
+        }
+        $this->stripeAccountId = $this->stripeOnboardingId;
+        ++$this->subscriptionVersion;
+        $this->recordSubscription($now);
+    }
+
+    /** The owner connected (or disconnected) their PayPal business account: payments to it are then confirmed by PayPal itself. */
+    public function connectPaypal(?string $merchantId, \DateTimeImmutable $now): void
+    {
+        $merchant = $merchantId === null || $merchantId === '' ? null : strtoupper($merchantId);
+        if ($merchant !== null && preg_match('/^[A-Z0-9]{8,20}$/', $merchant) !== 1) {
+            throw new InvalidValue('invalid PayPal merchant id', 'paypal_merchant_id');
+        }
+        if ($merchant === $this->paypalMerchantId) {
+            return;
+        }
+        $this->paypalMerchantId = $merchant;
+        ++$this->subscriptionVersion;
+        $this->recordSubscription($now);
+    }
+
+    private function activate(string $provider, ?string $account): void
+    {
+        if ($provider === 'spi') {
+            $this->spiMerchantId = $account;
+        } else {
+            $this->stripeAccountId = $account;
+        }
+    }
+
+    private static function hint(string $account): string
+    {
+        return strlen($account) > 6 ? '…'.substr($account, -4) : '…';
+    }
+
+    private static function spiId(string $value): string
+    {
+        $value = trim($value);
+        if (mb_strlen($value) < 3 || mb_strlen($value) > 120 || preg_match('/[\x00-\x1f]/', $value) === 1) {
+            throw new InvalidValue('the SPI merchant id has 3 to 120 characters', 'account_id');
+        }
+
+        return $value;
+    }
+
+    private static function stripeId(string $value): string
+    {
+        $value = trim($value);
+        if (preg_match('/^acct_[A-Za-z0-9]{8,64}$/', $value) !== 1) {
+            throw new InvalidValue('a Stripe connected account id looks like acct_1A2b3C…', 'account_id');
+        }
+
+        return $value;
+    }
+
     private function recordSubscription(\DateTimeImmutable $now): void
     {
         $this->record(new SubscriptionChanged($this->id, $this->subscriptionVersion, $this->spec->plan, $this->statusAt($now), $this->endsAt, $this->featuresAt($now), $this->spec->maxUsers, $this->spec->maxProducts, $this->stripeAccountId, $this->spiMerchantId, $this->paypalMerchantId));
@@ -633,7 +770,7 @@ final class Shop extends AggregateRoot
             'product_types' => $this->productTypes,
             'logo' => $this->logo,
             'paypal' => $manual['paypal'] ?? null,
-            'paypal_connected' => isset($manual['paypal_merchant_id']),
+            'paypal_connected' => $this->paypalMerchantId !== null,
             'bank' => $manual['bank'] ?? null,
             'siret' => $this->siret,
             'version' => $this->version,
@@ -661,7 +798,9 @@ final class Shop extends AggregateRoot
             'overrides' => $this->overrides === [] ? new \stdClass() : $this->overrides,
             'max_users' => $this->spec->maxUsers,
             'max_products' => $this->spec->maxProducts,
-            'payout_provider' => $this->market() === Market::UEMOA ? 'spi' : 'stripe',
+            'payout_provider' => $this->payoutProvider(),
+            'payout_pending' => $this->pendingPayout?->toArray(),
+            'stripe_onboarding_id' => $this->stripeOnboardingId,
             'stripe_account_id' => $this->stripeAccountId,
             'spi_merchant_id' => $this->spiMerchantId,
             'paypal_merchant_id' => $this->paypalMerchantId,

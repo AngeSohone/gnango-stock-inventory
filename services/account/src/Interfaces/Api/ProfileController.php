@@ -8,6 +8,7 @@ use Gnango\Account\Application\ChangeMember;
 use Gnango\Account\Application\GetShop;
 use Gnango\Account\Application\Invitations;
 use Gnango\Account\Application\InviteMember;
+use Gnango\Account\Application\Mailer;
 use Gnango\Account\Application\UpdateShop;
 use Gnango\Account\Domain\Invitation;
 use Gnango\Account\Domain\ProfilePatch;
@@ -39,6 +40,7 @@ final readonly class ProfileController
         private InviteMember $inviteMember,
         private Invitations $invitations,
         private Clock $clock,
+        private Mailer $mailer,
         private string $webAppUrl,
     ) {
     }
@@ -90,13 +92,20 @@ final readonly class ProfileController
     {
         $body = JsonBody::read($request);
         $role = JsonBody::optionalString($body, 'role', 20) ?? 'vendor';
+        $actor = $this->actors->resolve($request);
         $invitation = ($this->inviteMember)(
-            $this->actors->resolve($request),
+            $actor,
             JsonBody::string($body, 'email', 254),
             Role::tryFrom($role) ?? throw new InvalidValue('role must be owner or vendor', 'role'),
         );
+        // after the commit: the invitation exists and its link is returned whatever happens to the mail
+        $emailed = $this->mailer->enabled();
+        if ($emailed) {
+            $shop = ($this->getShop)($actor, $actor->shop());
+            $this->mailer->sendInvitation($invitation->email, $shop->name(), $invitation->role->value, rtrim($this->webAppUrl, '/').'/invitations/'.$invitation->token, $shop->languages()[0] ?? 'fr', $this->inviteMember->ttlDays());
+        }
 
-        return new JsonResponse($this->invitation($invitation) + ['emailed' => false], 201, ['Location' => '/api/v1/invitations/'.$invitation->id, 'Cache-Control' => 'no-store']);
+        return new JsonResponse($this->invitation($invitation) + ['emailed' => $emailed], 201, ['Location' => '/api/v1/invitations/'.$invitation->id, 'Cache-Control' => 'no-store']);
     }
 
     #[Route('/invitations', methods: ['GET'])]

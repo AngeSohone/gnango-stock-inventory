@@ -27,6 +27,12 @@ final class Markets
         'TN' => '19', 'DZ' => '19', 'NG' => '7.5', 'MR' => '16', 'CV' => '15', 'CA' => '5',
     ];
 
+    /** @return list<string> */
+    public static function uemoa(): array
+    {
+        return self::UEMOA;
+    }
+
     /** @return list<string> every country a shop can be opened in, sorted */
     public static function supported(): array
     {

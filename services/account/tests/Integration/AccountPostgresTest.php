@@ -10,16 +10,22 @@ use Gnango\Account\Application\Billing;
 use Gnango\Account\Application\ChangeMember;
 use Gnango\Account\Application\CreateShop;
 use Gnango\Account\Application\GetShop;
+use Gnango\Account\Application\Integrations;
 use Gnango\Account\Application\Invitations;
 use Gnango\Account\Application\InviteMember;
 use Gnango\Account\Application\MyShops;
+use Gnango\Account\Application\PayoutAccounts;
 use Gnango\Account\Application\UpdateShop;
 use Gnango\Account\Domain\ProfilePatch;
+use Gnango\Account\Infrastructure\Connect\FakeConnect;
+use Gnango\Account\Infrastructure\DbalIntegrationRepository;
 use Gnango\Account\Infrastructure\DbalInvitationRepository;
 use Gnango\Account\Infrastructure\DbalPlanCatalogue;
 use Gnango\Account\Infrastructure\DbalShopRepository;
 use Gnango\Account\Infrastructure\DbalSubscriptionPaymentRepository;
+use Gnango\Account\Infrastructure\Mail\RecordingMailer;
 use Gnango\Account\Infrastructure\SandboxPlanGateway;
+use Gnango\Account\Infrastructure\SodiumSecretBox;
 use Gnango\Kernel\Clock\FixedClock;
 use Gnango\Kernel\Error\AlreadyExists;
 use Gnango\Kernel\Error\NotFound;
@@ -62,7 +68,7 @@ final class AccountPostgresTest extends TestCase
     protected function setUp(): void
     {
         $this->connection = ConnectionFactory::create(self::$url);
-        $this->connection->executeStatement('TRUNCATE shops, shop_members, invitations, subscription_payments, plan_settings, outbox');
+        $this->connection->executeStatement('TRUNCATE shops, shop_members, invitations, subscription_payments, plan_settings, platform_integrations, outbox');
         $this->clock = new FixedClock(new \DateTimeImmutable('2026-12-05T10:00:00+00:00'));
         $this->uow = new DbalUnitOfWork($this->connection);
         $this->shops = new DbalShopRepository($this->connection);
@@ -406,5 +412,72 @@ final class AccountPostgresTest extends TestCase
         self::assertSame([[2, 85000, 12966, 72034]], array_map(static fn (array $t): array => [$t['payments'], $t['gross'], $t['vat'], $t['net']], $report['totals']));
         $empty = $platform->earnings($this->admin(), new \DateTimeImmutable('2026-12-06T00:00:00+00:00'), new \DateTimeImmutable('2026-12-07T00:00:00+00:00'));
         self::assertSame([], $empty['lines']);
+    }
+
+    public function testAPendingPayoutAccountSurvivesAReloadAndTheLinkActivatesItOnce(): void
+    {
+        $shop = $this->selfService();
+        $mailer = new RecordingMailer();
+        $mailer->enabled = true;
+        $connect = new FakeConnect();
+        $payouts = new PayoutAccounts($this->shops, $this->bus(), $this->clock, $this->uow, $mailer, $connect, $connect, 'https://app.test');
+        $owner = new Actor(self::OWNER, $shop->id, Role::OWNER);
+
+        $payouts->submit($owner, 'SPI-AWA-0001', 1);
+        $found = $this->uow->transactional($shop->id, fn () => $this->shops->get($shop->id));
+        self::assertSame([null, 'spi', 'SPI-AWA-0001'], [$found?->spiMerchantId(), $found?->pendingPayout()?->provider, $found?->pendingPayout()?->accountId]);
+        self::assertStringNotContainsString('SPI-AWA-0001', (string) $this->connection->fetchOne('SELECT pending_hash FROM shops WHERE id = ?', [$shop->id]), 'only a hash of the link secret is stored');
+        self::assertSame(1, (int) $this->connection->fetchOne("SELECT count(*) FROM outbox WHERE routing_key = 'account.payout_account.submitted.v1'"));
+
+        $token = substr($mailer->sent[0]['link'], strlen('https://app.test/payout/confirm/'));
+        $payouts->confirm($token);
+        $active = $this->uow->transactional($shop->id, fn () => $this->shops->get($shop->id));
+        self::assertSame(['SPI-AWA-0001', null], [$active?->spiMerchantId(), $active?->pendingPayout()]);
+        $this->expectException(\Gnango\Kernel\Error\InvalidValue::class);
+        $payouts->confirm($token);
+    }
+
+    public function testStripeOnboardingAndPaypalSurviveAReload(): void
+    {
+        $create = new CreateShop($this->shops, $this->bus(), $this->clock, $this->uow, selfService: true);
+        $shop = $create(new Identity(self::OWNER, 'awa@example.com', null, true, false), 'Boutique France', 'FR', 'EUR');
+        $connect = new FakeConnect();
+        $payouts = new PayoutAccounts($this->shops, $this->bus(), $this->clock, $this->uow, new RecordingMailer(), $connect, $connect);
+        $owner = new Actor(self::OWNER, $shop->id, Role::OWNER);
+
+        $payouts->startStripe($owner);
+        $found = $this->uow->transactional($shop->id, fn () => $this->shops->get($shop->id));
+        self::assertNotNull($found?->stripeOnboardingId());
+        self::assertNull($found?->stripeAccountId());
+        $connect->stripeReady = true;
+        $payouts->finishStripe($owner);
+        $connect->paypalMerchant = 'ABCD1234EFGH';
+        $connect->paypalReady = true;
+        $payouts->finishPaypal($owner);
+
+        $found = $this->uow->transactional($shop->id, fn () => $this->shops->get($shop->id));
+        self::assertSame([$found?->stripeOnboardingId(), 'ABCD1234EFGH'], [$found?->stripeAccountId(), $found?->paypalMerchantId()]);
+    }
+
+    public function testIntegrationSecretsAreSealedAtRestAndComeBackOnlyForTheAdaptersThatNeedThem(): void
+    {
+        $box = new SodiumSecretBox([base64_encode(random_bytes(32))]);
+        $integrations = new Integrations(new DbalIntegrationRepository($this->connection), $box, $this->bus(), $this->clock, $this->uow);
+        $admin = $this->admin();
+
+        $integrations->configure($admin, 'stripe', null, \Gnango\Account\Domain\IntegrationEnvironment::SANDBOX, true, ['publishable_key' => 'pk_test_51AbcdefGhij'], ['secret_key' => 'sk_test_51AbcdefGhijKLMN4242', 'webhook_secret' => 'whsec_abcdefghij1234']);
+        $stored = (string) $this->connection->fetchOne("SELECT secrets::text FROM platform_integrations WHERE provider = 'stripe'");
+        self::assertStringNotContainsString('51AbcdefGhijKLMN', $stored);
+        self::assertStringContainsString('sk_test_…4242', $stored);
+
+        $found = $integrations->get($admin, 'stripe');
+        self::assertSame([1, true, []], [$found->version(), $found->enabled(), $found->missing()]);
+        self::assertSame('sk_test_51AbcdefGhijKLMN4242', $integrations->credentials(\Gnango\Account\Domain\Provider::STRIPE)['secret_key'] ?? null);
+        self::assertNull($integrations->credentials(\Gnango\Account\Domain\Provider::SPI), 'an unconfigured integration gives nothing');
+
+        $integrations->configure($admin, 'stripe', 1, null, false);
+        self::assertNull($integrations->credentials(\Gnango\Account\Domain\Provider::STRIPE), 'a disabled integration gives nothing');
+        self::assertSame(2, (int) $this->connection->fetchOne("SELECT version FROM platform_integrations WHERE provider = 'stripe'"));
+        self::assertCount(5, $integrations->list($admin));
     }
 }
