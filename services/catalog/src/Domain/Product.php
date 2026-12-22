@@ -118,6 +118,28 @@ final class Product extends AggregateRoot
         return $replacement;
     }
 
+    /**
+     * A batch of edits (an import changes details and several variants) must reach consumers as ONE change: one version, one
+     * announcement carrying the final state.
+     */
+    public function consolidate(int $fromVersion): void
+    {
+        $this->pullEvents();
+        $this->version = $fromVersion;
+        $this->announce();
+    }
+
+    /**
+     * Stock on hand and purchase cost declared by an import. Inventory applies it to variants that never had a stock movement,
+     * so importing a file again never adds the stock twice.
+     *
+     * @param list<array{variant_id: string, quantity: ?int, unit_cost: ?array{amount: int, currency: string}}> $lines
+     */
+    public function declareOpeningStock(array $lines): void
+    {
+        $this->record(new OpeningStockDeclared($this->id, $this->shopId, $lines));
+    }
+
     public function archive(): void
     {
         $this->active = false;

@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace Gnango\Catalog\Tests\Integration;
 
 use Doctrine\DBAL\Connection;
+use Gnango\Catalog\Application\Import\CatalogImport;
+use Gnango\Catalog\Application\Import\FileReader;
 use Gnango\Catalog\Application\Products;
 use Gnango\Catalog\Domain\VariantSpec;
 use Gnango\Catalog\Infrastructure\DbalCategoryRepository;
 use Gnango\Catalog\Infrastructure\DbalProductRepository;
 use Gnango\Catalog\Infrastructure\DbalProviderRepository;
 use Gnango\Catalog\Infrastructure\DbalShopSettingsRepository;
+use Gnango\Catalog\Infrastructure\XlsxReader;
 use Gnango\Kernel\Clock\FixedClock;
 use Gnango\Kernel\Error\AlreadyExists;
 use Gnango\Kernel\Error\NotFound;
@@ -269,6 +272,30 @@ final class CatalogPostgresTest extends TestCase
         self::assertSame([$provider->id], array_map(static fn ($p): string => $p->id, $found));
         $byContact = $this->uow->transactional(self::SHOP_A, fn (): array => $providers->search(self::SHOP_A, 'mous', null, 10));
         self::assertCount(1, $byContact);
+    }
+
+    public function testAnImportIsAppliedInOneTransactionAndAgainUpdatesWithoutAVersionConflict(): void
+    {
+        $settings = new DbalShopSettingsRepository($this->connection);
+        $import = new CatalogImport($this->products, new DbalCategoryRepository($this->connection), new DbalProviderRepository($this->connection), $settings, $this->events, $this->clock, $this->uow);
+        $reader = new FileReader(new XlsxReader());
+        $file = "Produit;Référence;Prix de vente;Catégorie;Stock\nWax;WAX-1;15000;Tissus;4\nWax;WAX-2;16000;Tissus;\n";
+        [, $applied] = $import($this->owner(self::SHOP_A), $reader->read('p.csv', $file), null, true);
+        self::assertTrue($applied);
+        self::assertCount(1, $this->useCases->list($this->owner(self::SHOP_A)));
+        self::assertSame(1, (int) $this->connection->fetchOne("SELECT count(*) FROM outbox WHERE routing_key = 'catalog.product.opening-stock.v1'"));
+
+        $again = "Produit;Référence;Prix de vente\nWax;WAX-1;17000\nWax;WAX-3;18000\n";
+        [, $applied] = $import($this->owner(self::SHOP_A), $reader->read('p.csv', $again), null, true);
+        self::assertTrue($applied);
+        $product = $this->useCases->list($this->owner(self::SHOP_A))[0];
+        self::assertSame([2, 3], [$product->version(), count($product->variants())]);
+
+        $bad = "Produit;Référence;Prix de vente\nBon;OK-1;100\nMauvais;KO;\n";
+        [$plan, $applied] = $import($this->owner(self::SHOP_A), $reader->read('p.csv', $bad), null, true);
+        self::assertFalse($applied);
+        self::assertSame(1, $plan->errors());
+        self::assertCount(1, $this->useCases->list($this->owner(self::SHOP_A)), 'nothing of a refused file is written');
     }
 
     public function testTheMigratorIsIdempotentAndRefusesEditedMigrations(): void

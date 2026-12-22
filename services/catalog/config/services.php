@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Gnango\Catalog\Application\CategoryRepository;
+use Gnango\Catalog\Application\Import\SpreadsheetReader;
 use Gnango\Catalog\Application\MediaStore;
 use Gnango\Catalog\Application\PhotoNormalizer;
 use Gnango\Catalog\Application\ProductRepository;
@@ -21,6 +22,7 @@ use Gnango\Catalog\Infrastructure\InMemoryProductRepository;
 use Gnango\Catalog\Infrastructure\InMemoryProviderRepository;
 use Gnango\Catalog\Infrastructure\InMemoryShopSettingsRepository;
 use Gnango\Catalog\Infrastructure\LocalMediaStore;
+use Gnango\Catalog\Infrastructure\XlsxReader;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 
 return static function (ContainerConfigurator $container): void {
@@ -35,6 +37,7 @@ return static function (ContainerConfigurator $container): void {
     } else {
         $services->set(MediaStore::class, LocalMediaStore::class)->args(['%env(MEDIA_DIR)%', '%env(MEDIA_PUBLIC_URL)%']);
     }
+    $services->alias(SpreadsheetReader::class, XlsxReader::class);
     $services->alias(PhotoNormalizer::class, GdPhotoNormalizer::class);
     $services->alias(VideoEncoder::class, FfmpegVideoEncoder::class);
     $services->alias(CategoryRepository::class, $container->env() === 'test' ? InMemoryCategoryRepository::class : DbalCategoryRepository::class);
