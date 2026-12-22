@@ -21,6 +21,12 @@ interface OrderRepository
     /** By the public link: the shop is not known yet, so this runs in a platform-level (system) transaction. */
     public function byToken(string $token, bool $lock = false): ?Order;
 
+    /** @return list<Order> the orders paid in `[$from, $to)` that still stand (paid or shipped, not refunded), oldest first */
+    public function paidBetween(string $shopId, \DateTimeImmutable $from, \DateTimeImmutable $to): array;
+
+    /** @return list<Order> the orders created in `[$from, $to)`, whatever their status, oldest first */
+    public function createdBetween(string $shopId, \DateTimeImmutable $from, \DateTimeImmutable $to): array;
+
     /** @return list<Order> newest first */
     public function list(string $shopId, ?OrderStatus $status, ?Channel $channel, ?string $customerId, int $limit): array;
 }

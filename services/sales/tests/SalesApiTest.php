@@ -262,4 +262,88 @@ final class SalesApiTest extends ApiTestCase
         [, $staff] = $this->call('GET', '/api/v1/reviews?product_id='.$product, null, $this->as('vendor', self::SHOP));
         self::assertCount(1, $staff['items']);
     }
+
+    public function testTheOwnerKeepsTheChargesAndNobodyElseSeesThem(): void
+    {
+        $this->know();
+        $owner = $this->as('owner', self::SHOP);
+        $today = date('Y-m-d');
+        [$status, $rent] = $this->call('POST', '/api/v1/expenses', ['spent_on' => $today, 'category' => 'rent', 'label' => ' Loyer ', 'amount' => 50000], $owner);
+        self::assertSame([201, 'Loyer', 'rent', 50000, 'XOF'], [$status, $rent['label'], $rent['category'], $rent['amount']['amount'], $rent['amount']['currency']]);
+        [, $other] = $this->call('POST', '/api/v1/expenses', ['spent_on' => '2020-01-15', 'category' => 'transport', 'amount' => 1000], $owner);
+        self::assertSame('transport', $other['label'], 'no label: the category');
+
+        [$status, $list] = $this->call('GET', '/api/v1/expenses', null, $owner);
+        self::assertSame([200, 1], [$status, count($list['items'])]);
+        [, $old] = $this->call('GET', '/api/v1/expenses?start=2020-01-01&end=2020-01-31', null, $owner);
+        self::assertSame([$other['id']], array_column($old['items'], 'id'));
+
+        foreach ([['POST', '/api/v1/expenses', ['spent_on' => $today, 'category' => 'rent', 'amount' => 1]], ['GET', '/api/v1/expenses', null], ['DELETE', '/api/v1/expenses/'.$rent['id'], null], ['GET', '/api/v1/analytics/monthly', null]] as [$method, $url, $body]) {
+            [$status] = $this->call($method, $url, $body, $this->as('vendor', self::SHOP));
+            self::assertSame(403, $status, "{$method} {$url}");
+        }
+        [$status] = $this->call('POST', '/api/v1/expenses', ['spent_on' => $today, 'category' => 'rent', 'amount' => 0], $owner);
+        self::assertSame(422, $status);
+        [$status] = $this->call('POST', '/api/v1/expenses', ['spent_on' => '2026-13-45', 'category' => 'rent', 'amount' => 5], $owner);
+        self::assertSame(422, $status);
+        [$status] = $this->call('POST', '/api/v1/expenses', ['spent_on' => $today, 'category' => 'fun', 'amount' => 5], $owner);
+        self::assertSame(422, $status);
+
+        [$status] = $this->call('DELETE', '/api/v1/expenses/'.$rent['id'], null, $this->as('owner', self::OTHER));
+        self::assertSame(404, $status);
+        [$status] = $this->call('DELETE', '/api/v1/expenses/'.$rent['id'], null, $owner);
+        self::assertSame(204, $status);
+    }
+
+    public function testTheOverviewAddsUpPaidSalesByDayChannelAndProduct(): void
+    {
+        $this->know();
+        $vendor = $this->as('vendor', self::SHOP);
+        $this->call('POST', '/api/v1/orders', $this->sale('cash', 'instagram'), $vendor); // 30500
+        $this->call('POST', '/api/v1/orders', $this->sale('mobile_money', 'instagram'), $vendor); // 30500
+        $this->call('POST', '/api/v1/orders', ['channel' => 'store', 'payment_method' => 'cash', 'buyer' => ['name' => 'Ali', 'phone' => '+221772222222'], 'lines' => [['variant_id' => self::V2, 'quantity' => 4]]], $vendor); // 2000
+        $this->checkout(); // not paid: not revenue
+
+        [$status, $a] = $this->call('GET', '/api/v1/analytics', null, $vendor);
+        self::assertSame([200, 63000, 3, 21000, 0], [$status, $a['revenue']['amount'], $a['orders'], $a['average_basket']['amount'], $a['previous_revenue']['amount']]);
+        self::assertSame([['instagram', 2, 61000], ['store', 1, 2000]], array_map(static fn (array $c): array => [$c['channel'], $c['orders'], $c['revenue']['amount']], $a['channels']));
+        self::assertSame([[date('Y-m-d'), 3, 63000]], array_map(static fn (array $d): array => [$d['day'], $d['orders'], $d['revenue']['amount']], $a['days']));
+        self::assertSame(['Wax', 10, 63000], [$a['top'][0]['name'], $a['top'][0]['units'], $a['top'][0]['revenue']['amount']]);
+
+        [$status] = $this->call('GET', '/api/v1/analytics?start=2026-12-31&end=2026-01-01', null, $vendor);
+        self::assertSame(422, $status);
+        [, $empty] = $this->call('GET', '/api/v1/analytics?start=2020-01-01&end=2020-01-31', null, $vendor);
+        self::assertSame([0, 0], [$empty['orders'], $empty['revenue']['amount']]);
+    }
+
+    public function testTheMonthlyReportShowsChargesResultCartsAndAProjection(): void
+    {
+        $this->know();
+        $owner = $this->as('owner', self::SHOP);
+        $this->call('POST', '/api/v1/orders', $this->sale(), $owner); // 30500 paid
+        $cart = $this->checkout(); // an online cart, still unpaid
+        $this->call('POST', '/api/v1/expenses', ['spent_on' => date('Y-m-01'), 'category' => 'salaries', 'amount' => 10000], $owner);
+
+        [$status, $report] = $this->call('GET', '/api/v1/analytics/monthly?months=3', null, $owner);
+        self::assertSame([200, 3, 'XOF'], [$status, count($report['months']), $report['currency']]);
+        $now = end($report['months']);
+        self::assertSame(date('Y-m'), $now['month']);
+        self::assertSame([30500, 1, 10000, 20500, 1, 0, 0], [$now['revenue']['amount'], $now['orders'], $now['charges']['amount'], $now['result']['amount'], $now['carts'], $now['carts_paid'], $now['carts_abandoned']]);
+        self::assertSame(15000, $now['average_cart']['amount']);
+        self::assertGreaterThanOrEqual(30500, $now['projected_revenue']['amount']);
+        self::assertNull($report['months'][0]['projected_revenue']);
+        self::assertSame([0, 0.0], [$report['months'][0]['revenue']['amount'], (float) $report['months'][0]['conversion']]);
+
+        // the cart gets paid (PayPal, confirmed by the owner): conversion 1, and the zones know where Moussa lives
+        $this->call('PUT', '/api/v1/settings', ['paypal' => 'https://paypal.me/awa', 'tax_rate' => 0], $owner);
+        $this->call('POST', '/api/v1/public/orders/'.$cart['token'].'/payment', ['payment_method' => 'paypal']);
+        $this->call('POST', '/api/v1/orders/'.$cart['id'].'/payment-confirmation', null, $owner);
+        [, $report] = $this->call('GET', '/api/v1/analytics/monthly?months=1', null, $owner);
+        self::assertSame([2, 1, 1.0, 45500], [$report['months'][0]['orders'], $report['months'][0]['carts_paid'], (float) $report['months'][0]['conversion'], $report['months'][0]['revenue']['amount']]);
+
+        [, $zones] = $this->call('GET', '/api/v1/analytics/customers', null, $owner);
+        self::assertSame(['Awa Diop', 'Moussa'], array_column($zones['top_customers'], 'name'));
+        self::assertSame([['', '', 1, 1, 30500], ['SN', 'Dakar', 1, 1, 15000]], array_map(static fn (array $z): array => [$z['country'], $z['city'], $z['customers'], $z['orders'], $z['spent']['amount']], $zones['cities']));
+        self::assertSame(['', 'SN'], array_column($zones['countries'], 'country'));
+    }
 }

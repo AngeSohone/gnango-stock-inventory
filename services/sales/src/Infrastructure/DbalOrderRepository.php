@@ -121,6 +121,29 @@ final readonly class DbalOrderRepository implements OrderRepository
         return $row === false ? null : $this->order($row, $this->lines([(string) $row['id']])[(string) $row['id']] ?? []);
     }
 
+    public function paidBetween(string $shopId, \DateTimeImmutable $from, \DateTimeImmutable $to): array
+    {
+        return $this->many("shop_id = ? AND status IN ('paid', 'shipped') AND paid_at >= ? AND paid_at < ?", [$shopId, $from->format('Y-m-d H:i:sP'), $to->format('Y-m-d H:i:sP')], 'paid_at, id');
+    }
+
+    public function createdBetween(string $shopId, \DateTimeImmutable $from, \DateTimeImmutable $to): array
+    {
+        return $this->many('shop_id = ? AND created_at >= ? AND created_at < ?', [$shopId, $from->format('Y-m-d H:i:sP'), $to->format('Y-m-d H:i:sP')], 'created_at, id');
+    }
+
+    /**
+     * @param list<string> $params
+     *
+     * @return list<Order>
+     */
+    private function many(string $where, array $params, string $order): array
+    {
+        $rows = $this->connection->fetchAllAssociative('SELECT '.self::COLUMNS.' FROM orders WHERE '.$where.' ORDER BY '.$order, $params);
+        $lines = $this->lines(array_map(static fn (array $r): string => (string) $r['id'], $rows));
+
+        return array_map(fn (array $r): Order => $this->order($r, $lines[(string) $r['id']] ?? []), $rows);
+    }
+
     public function list(string $shopId, ?OrderStatus $status, ?Channel $channel, ?string $customerId, int $limit): array
     {
         $where = 'shop_id = ?';

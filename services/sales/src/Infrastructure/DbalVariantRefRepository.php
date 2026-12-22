@@ -22,6 +22,16 @@ final readonly class DbalVariantRefRepository implements VariantRefRepository
         );
     }
 
+    public function products(string $shopId, int $limit): array
+    {
+        $products = [];
+        foreach ($this->connection->fetchAllAssociative('SELECT DISTINCT product_id, product_name FROM variant_refs WHERE shop_id = ? ORDER BY product_id LIMIT '.$limit, [$shopId]) as $row) {
+            $products[(string) $row['product_id']] = (string) $row['product_name'];
+        }
+
+        return $products;
+    }
+
     public function find(string $shopId, string $variantId): ?array
     {
         $row = $this->connection->fetchAssociative('SELECT product_id, product_name, sku, label, price_amount, price_currency FROM variant_refs WHERE shop_id = ? AND variant_id = ?', [$shopId, $variantId]);

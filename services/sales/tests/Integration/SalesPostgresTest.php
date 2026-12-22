@@ -8,14 +8,17 @@ use Doctrine\DBAL\Connection;
 use Gnango\Kernel\Clock\FixedClock;
 use Gnango\Kernel\Error\AlreadyExists;
 use Gnango\Kernel\Error\NotFound;
+use Gnango\Kernel\Error\PermissionDenied;
 use Gnango\Kernel\Persistence\ConnectionFactory;
 use Gnango\Kernel\Persistence\DbalUnitOfWork;
 use Gnango\Kernel\Persistence\OutboxEventBus;
 use Gnango\Kernel\Security\Actor;
 use Gnango\Kernel\Security\Role;
 use Gnango\Kernel\Tests\TestDatabases;
+use Gnango\Sales\Application\Analytics;
 use Gnango\Sales\Application\Checkout;
 use Gnango\Sales\Application\Customers;
+use Gnango\Sales\Application\Expenses;
 use Gnango\Sales\Application\LineBuilder;
 use Gnango\Sales\Application\ManageOrders;
 use Gnango\Sales\Application\ManualPayment;
@@ -30,10 +33,12 @@ use Gnango\Sales\Domain\Buyer;
 use Gnango\Sales\Domain\Channel;
 use Gnango\Sales\Domain\DeliveryAddress;
 use Gnango\Sales\Domain\DeliveryOption;
+use Gnango\Sales\Domain\ExpenseCategory;
 use Gnango\Sales\Domain\InvalidOrderState;
 use Gnango\Sales\Domain\OrderStatus;
 use Gnango\Sales\Domain\PaymentMethod;
 use Gnango\Sales\Infrastructure\DbalCustomerRepository;
+use Gnango\Sales\Infrastructure\DbalExpenseRepository;
 use Gnango\Sales\Infrastructure\DbalOrderRepository;
 use Gnango\Sales\Infrastructure\DbalProfileRepository;
 use Gnango\Sales\Infrastructure\DbalReviewRepository;
@@ -76,7 +81,7 @@ final class SalesPostgresTest extends TestCase
     protected function setUp(): void
     {
         $this->connection = ConnectionFactory::create(self::$url);
-        $this->connection->executeStatement('TRUNCATE reviews, customers, order_lines, orders, variant_refs, shop_profiles, counters, outbox, inbox CASCADE');
+        $this->connection->executeStatement('TRUNCATE expenses, reviews, customers, order_lines, orders, variant_refs, shop_profiles, counters, outbox, inbox CASCADE');
         $this->clock = new FixedClock(new \DateTimeImmutable('2026-12-05T10:00:00+00:00'));
         $this->uow = new DbalUnitOfWork($this->connection);
         $this->orders = new DbalOrderRepository($this->connection);
@@ -351,5 +356,65 @@ final class SalesPostgresTest extends TestCase
         $token = $this->manage()->get($this->actor(self::SHOP_A), $this->checkout(self::SHOP_A))->token;
         $this->expectException(InvalidOrderState::class);
         $this->reviews()->write($token, '0192e3a0-0000-7000-8000-0000000000d1', 5, null);
+    }
+
+    private function expenses(): Expenses
+    {
+        return new Expenses(new DbalExpenseRepository($this->connection), $this->profiles, $this->clock, $this->uow);
+    }
+
+    private function analytics(): Analytics
+    {
+        return new Analytics($this->orders, new DbalExpenseRepository($this->connection), $this->profiles, $this->variants, new DbalCustomerRepository($this->connection), $this->clock, $this->uow);
+    }
+
+    public function testChargesArePersistedPerShopAndOnlyTheOwnerHandlesThem(): void
+    {
+        $this->know(self::SHOP_A);
+        $this->know(self::SHOP_B);
+        $owner = $this->actor(self::SHOP_A);
+        $rent = $this->expenses()->record($owner, new \DateTimeImmutable('2026-12-01'), ExpenseCategory::RENT, 'Loyer', 50000);
+        $this->expenses()->record($owner, new \DateTimeImmutable('2026-11-30'), ExpenseCategory::OTHER, '', 700);
+        self::assertSame(['other', 'rent'], array_map(static fn ($e) => $e->category->value, $this->expenses()->list($owner, new \DateTimeImmutable('2026-11-01'), new \DateTimeImmutable('2026-12-31'))));
+        self::assertCount(1, $this->expenses()->list($owner, new \DateTimeImmutable('2026-12-01'), new \DateTimeImmutable('2026-12-01')), 'both days are included');
+        self::assertSame([], $this->expenses()->list($this->actor(self::SHOP_B), new \DateTimeImmutable('2026-01-01'), new \DateTimeImmutable('2026-12-31')));
+        self::assertSame(0, (int) $this->connection->fetchOne('SELECT count(*) FROM expenses'), 'no scope: nothing visible');
+        try {
+            $this->expenses()->delete($this->actor(self::SHOP_B), $rent->id);
+            self::fail('another shop cannot delete it');
+        } catch (NotFound) {
+        }
+        try {
+            $this->expenses()->record($this->actor(self::SHOP_A, Role::VENDOR), new \DateTimeImmutable('2026-12-01'), ExpenseCategory::RENT, '', 1);
+            self::fail('a seller cannot');
+        } catch (PermissionDenied) {
+        }
+        $this->expenses()->delete($owner, $rent->id);
+        self::assertCount(1, $this->expenses()->list($owner, new \DateTimeImmutable('2026-01-01'), new \DateTimeImmutable('2026-12-31')));
+    }
+
+    public function testAnalyticsAddUpWhatWasPaidAndLeaveOutRefundsAndUnpaidOrders(): void
+    {
+        $this->know(self::SHOP_A);
+        $this->record(self::SHOP_A); // 31500 paid
+        $refunded = $this->record(self::SHOP_A);
+        $this->manage()->refund($this->actor(self::SHOP_A), $refunded, 'returned');
+        $this->checkout(self::SHOP_A); // unpaid
+        $this->expenses()->record($this->actor(self::SHOP_A), new \DateTimeImmutable('2026-12-02'), ExpenseCategory::SALARIES, 'Aide', 10000);
+
+        $owner = $this->actor(self::SHOP_A);
+        $a = $this->analytics()->overview($owner, new \DateTimeImmutable('2026-12-01'), new \DateTimeImmutable('2026-12-31'));
+        self::assertSame([31500, 1, ['store']], [$a['revenue']['amount'], $a['orders'], array_column($a['channels'], 'channel')]);
+        self::assertSame(['Wax', 5, 31500], [$a['top'][0]['name'], $a['top'][0]['units'], $a['top'][0]['revenue']['amount']]);
+
+        $m = $this->analytics()->monthly($owner, 2);
+        self::assertSame(['2026-11', '2026-12'], array_column($m['months'], 'month'));
+        $dec = $m['months'][1];
+        self::assertSame([31500, 10000, 21500, 1, 0], [$dec['revenue']['amount'], $dec['charges']['amount'], $dec['result']['amount'], $dec['carts'], $dec['carts_paid']]);
+
+        $z = $this->analytics()->zones($owner, new \DateTimeImmutable('2026-12-01'), new \DateTimeImmutable('2026-12-31'));
+        self::assertSame(['Awa', 31500], [$z['top_customers'][0]['name'], $z['top_customers'][0]['spent']['amount']]);
+        $this->know(self::SHOP_B);
+        self::assertSame(0, $this->analytics()->overview($this->actor(self::SHOP_B), new \DateTimeImmutable('2026-12-01'), new \DateTimeImmutable('2026-12-31'))['orders']);
     }
 }

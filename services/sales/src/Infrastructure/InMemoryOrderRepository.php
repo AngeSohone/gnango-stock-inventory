@@ -42,6 +42,24 @@ final class InMemoryOrderRepository implements OrderRepository
         return null;
     }
 
+    public function paidBetween(string $shopId, \DateTimeImmutable $from, \DateTimeImmutable $to): array
+    {
+        $mine = array_values(array_filter($this->orders, static fn (Order $o): bool => $o->shopId === $shopId
+            && in_array($o->status(), [OrderStatus::PAID, OrderStatus::SHIPPED], true)
+            && $o->paidAt() !== null && $o->paidAt() >= $from && $o->paidAt() < $to));
+        usort($mine, static fn (Order $a, Order $b): int => [$a->paidAt(), $a->id] <=> [$b->paidAt(), $b->id]);
+
+        return $mine;
+    }
+
+    public function createdBetween(string $shopId, \DateTimeImmutable $from, \DateTimeImmutable $to): array
+    {
+        $mine = array_values(array_filter($this->orders, static fn (Order $o): bool => $o->shopId === $shopId && $o->createdAt >= $from && $o->createdAt < $to));
+        usort($mine, static fn (Order $a, Order $b): int => [$a->createdAt, $a->id] <=> [$b->createdAt, $b->id]);
+
+        return $mine;
+    }
+
     public function list(string $shopId, ?OrderStatus $status, ?Channel $channel, ?string $customerId, int $limit): array
     {
         $mine = array_values(array_filter($this->orders, static fn (Order $o): bool => $o->shopId === $shopId

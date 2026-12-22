@@ -16,6 +16,18 @@ final class InMemoryVariantRefRepository implements VariantRefRepository
         $this->refs[$variantId] = ['shop' => $shopId, 'product_id' => $productId, 'product_name' => $productName, 'sku' => $sku, 'label' => $label, 'price_amount' => $priceAmount, 'price_currency' => $priceCurrency];
     }
 
+    public function products(string $shopId, int $limit): array
+    {
+        $products = [];
+        foreach ($this->refs as $ref) {
+            if ($ref['shop'] === $shopId) {
+                $products[$ref['product_id']] = $ref['product_name'];
+            }
+        }
+
+        return array_slice($products, 0, $limit, true);
+    }
+
     public function find(string $shopId, string $variantId): ?array
     {
         $ref = $this->refs[$variantId] ?? null;
