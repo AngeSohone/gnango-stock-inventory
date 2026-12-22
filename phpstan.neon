@@ -1,0 +1,8 @@
+parameters:
+    level: 8
+    paths:
+        - libs/kernel/src
+        - services
+    excludePaths:
+        - services/*/tests/*
+        - services/*/public/*

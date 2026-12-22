@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="vendor/autoload.php" colors="true" failOnWarning="true" failOnRisky="true"
+         cacheDirectory=".phpunit.cache">
+    <php>
+        <env name="APP_ENV" value="test"/>
+        <env name="APP_SECRET" value="test-secret"/>
+        <env name="TEST_DATABASE_URL" value="" force="false"/>
+    </php>
+    <testsuites>
+        <testsuite name="kernel"><directory>libs/kernel/tests</directory></testsuite>
+        <testsuite name="account"><directory>services/account/tests</directory></testsuite>
+        <testsuite name="catalog"><directory>services/catalog/tests</directory></testsuite>
+        <testsuite name="inventory"><directory>services/inventory/tests</directory></testsuite>
+        <testsuite name="marketing"><directory>services/marketing/tests</directory></testsuite>
+        <testsuite name="sales"><directory>services/sales/tests</directory></testsuite>
+        <testsuite name="architecture"><directory>tests</directory></testsuite>
+    </testsuites>
+</phpunit>

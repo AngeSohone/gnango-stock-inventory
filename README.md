@@ -1,0 +1,94 @@
+# Gnango, PHP version
+
+The Gnango monorepo rewritten in **PHP 8.3 + Symfony 7**: five services (account, catalog, inventory, marketing, sales) in one repository, same architecture as the Python version (Clean Architecture, events, shop isolation, identity from the gateway's headers). This is a **skeleton with a first end-to-end slice**, not a port of every feature.
+
+## What exists
+
+| Service | State |
+|---|---|
+| account | create a shop (admin only), read a shop (admin, or its own owner/vendor); `account.shop.created.v1` event. **Persisted in PostgreSQL** too: a shop is its own tenant (RLS on `shops.id`), the event goes through the outbox and reaches catalog by the broker |
+| inventory | stock per variant and location: receive goods, correct a count, record a loss (owner writes, vendor reads), never below zero (409), a journal of every movement; knows the variants from `catalog.product.created.v1`; `inventory.stock.changed.v1` event. **Persisted in PostgreSQL** (RLS, outbox, `FOR UPDATE` on the stock row). a paid order (`sales.order.paid.v1`) takes its quantities out of the default location (reason `sale`, the order id as reference, once per delivery); a sale may leave the level negative (the goods left, a recount is due) while manual removals never can. Not ported yet: costs, supplies, reservations, returns |
+| catalog | create / read / list products with variants (owner writes, vendor reads), references unique per shop, strict shop isolation; `catalog.product.created.v1` event. **Persisted in PostgreSQL**: migrations, DBAL repository, transactional outbox, row-level security |
+| marketing | the owner's **social space**: connect a Facebook Page (and Instagram account), write a post, keep it as a draft, schedule it or publish it now; a periodic job (`PublishDuePosts`, every 60 s in the worker) sends due posts, status `published` / `partial` / `failed`; `marketing.social.post.published.v1` event; shop name and currency from `account.shop.created.v1`. **Persisted in PostgreSQL** (RLS, outbox, row lock so a post is never sent twice). The network client is `UnconfiguredPageClient`: posts are recorded as failed with a clear reason until the Meta Graph client (tokens, app review) is written. Not ported yet: comments, catalogue campaigns, TikTok, WhatsApp |
+| sales | orders: a seller (owner or vendor) picks variants and quantities, prices are the catalog's copied at that moment (from `catalog.product.created.v1`), one currency per order; pay (cash, mobile money, card) or cancel while pending, each exactly once (row lock, 409 otherwise); `sales.order.paid.v1` (with the lines) and `sales.order.cancelled.v1` events. **Persisted in PostgreSQL** (RLS on orders and lines, outbox). Not ported yet: payment providers (Stripe, PayPal), customers, refunds, stock reservation |
+| `libs/kernel` | clock, domain errors, aggregate root and events, money (XOF, EUR, USD), roles and permissions, gateway actor resolver, JSON error format, service kernel |
+
+## Persistence (the five services)
+
+- **Repositories are interfaces**; tests use the in-memory ones, every other environment uses `DbalProductRepository` (Doctrine DBAL, no ORM: plain SQL, one query for all the variants of a page).
+- **One unit of work per use case** (`UnitOfWork::transactional($shopId, …)`): one transaction that first runs `set_config('app.shop_id', …, true)`, so PostgreSQL **row-level security** (same policy as the Python services, `FORCE`d on the owner) only shows that shop's rows. Outside a unit of work nothing is visible and nothing can be written (fail closed). The `shop_id` conditions in the SQL are a second line of defence, never the first.
+- **Transactional outbox**: the CloudEvents envelope is written to the `outbox` table in the same transaction as the product, so an event exists if and only if the change was committed. A **relay** publishes it to the broker afterwards (below).
+- **Migrations** are `services/<svc>/migrations/NNNN_name.sql`, applied in order by `bin/migrate.php` (each in one transaction, recorded with a checksum in `schema_migrations`; editing an applied file is refused: add a new one).
+- The application must connect as a **non-superuser** (superusers bypass RLS): `deploy/postgres-init.sql` creates the `catalog` role that way.
+- `UNIQUE (shop_id, sku)` backs the "reference unique per shop" rule even when two requests race.
+
+## Events: outbox relay, broker, consumer, inbox
+
+```
+service DB                                  events DB (shared, own role)                 service DB
+ outbox ──OutboxRelay──▶ broker_events + broker_deliveries ──BrokerConsumer──▶ handler + inbox (one transaction)
+```
+
+- **`OutboxRelay`** publishes unpublished outbox rows in creation order (`FOR UPDATE SKIP LOCKED`, so several relays can run). A row is marked published only after the broker stored the event; if the broker is down, the rows stay in order with `attempts` and `last_error`.
+- **The broker is PostgreSQL**, with **the same tables as the Python services** (`broker_events`, `broker_subscriptions`, `broker_deliveries`): a PHP and a Python service can share one `events` database. Publishing stores the event and one delivery per subscribed consumer in one statement (`ON CONFLICT (id) DO NOTHING`: the same event twice is stored once), then `NOTIFY` wakes the consumers.
+- **`BrokerConsumer`** claims due deliveries with a lease, so a worker that dies gives them back. A failed handler is retried after `retryDelay`; after `maxAttempts` the delivery is parked as `dead` (alert on `SELECT count(*) FROM broker_deliveries WHERE state = 'dead'`). As with RabbitMQ, an event published before a consumer first subscribed is not delivered to it. Handled events are purged after 7 days.
+- **Inbox**: `HandlerRegistry` wraps every handler so that one delivery is **one transaction scoped to the event's shop**: inbox insert, handler, commit. A message delivered twice is handled once; a handler that throws rolls the inbox row back, so the redelivery is handled.
+- **Writing a handler**: an invokable class with `#[AsEventHandler('account.shop.created.v1')]` and `__invoke(array $envelope): void`. The container finds it by itself (see catalog's `OnShopCreated`, which keeps each shop's currency in `shop_settings`).
+- **Running it**: `php bin/worker.php <service>` (one process per service: relay + consumer, stops cleanly on SIGTERM/SIGINT when `pcntl` is available) with `DATABASE_URL` and `EVENTS_DATABASE_URL`. `make up` starts the workers of the five services; the `events` role and database are created by `deploy/postgres-init.sql`.
+
+- **Platform-level work**: `UnitOfWork::system()` runs a transaction with `app.bypass_rls = 'on'` (opening a shop, an administrator reading any shop). Shop identities never reach it: `GetShop` uses `transactional($shopId)` for owners and vendors.
+- **Periodic jobs**: a class implementing `PeriodicJob` (`intervalSeconds()`, `__invoke(): int`) is found by autoconfiguration and run by the worker on its timer (marketing's `PublishDuePosts`).
+- **End to end**: `tests/Integration/AccountToCatalogTest` opens a shop in account and checks that catalog knows it after the relay and the consumer ran.
+
+All five services are persisted. A new service follows the catalog's recipe: migration, DBAL repository, use cases through the unit of work, `persistent()` in the kernel.
+
+## Layout
+
+```
+libs/kernel/src            shared building blocks (no service knowledge)
+services/<svc>/src
+    Domain/                pure PHP: aggregates, value objects, events
+    Application/           use cases and repository interfaces
+    Infrastructure/        repositories (in memory today)
+    Interfaces/Api/        Symfony controllers (attribute routes)
+services/<svc>/config      container wiring
+services/<svc>/public      front controller
+tests/ArchitectureTest.php the layer and independence rules (PHP counterpart of import-linter)
+```
+
+One `vendor/` for the whole repository; each service has its own `Kernel` and front controller, and the `Containerfile` builds one image per service (`--build-arg SERVICE=catalog`), like the Python monorepo.
+
+## Commands
+
+PHP is not needed on your machine: the Makefile runs everything in the dev image built from `Containerfile.dev` (Podman). Set `PHP_RUN=` to use a local PHP that has `pdo_pgsql`.
+
+```
+make install     composer install
+make dev-image   build the PHP dev image once (PHP 8.3 + PostgreSQL driver)
+make test        PHPUnit (unit, API, architecture), no database
+make test-integration  PHPUnit against a throw-away PostgreSQL (Podman): migrations, repository, outbox, RLS
+make stan        PHPStan level 8
+make cs          code style check
+make run-catalog one service on http://localhost:8000
+make migrate SERVICE=catalog DATABASE_URL=postgresql://…   apply migrations
+make up          PostgreSQL, the catalog migration, then the five services (ports 8101 to 8105)
+```
+
+Try it (identity comes from the headers the gateway will set, so send them yourself in dev):
+
+```
+curl -X POST localhost:8000/api/v1/shops -H 'X-Gnango-User-Id: 0192e3a0-0000-7000-8000-000000000001' \
+  -H 'X-Gnango-Role: admin' -H 'Content-Type: application/json' -d '{"name":"Boutique Awa","currency":"XOF"}'
+```
+
+## Rules that carry over from the Python version
+
+- A service is reachable **only through the gateway**; it trusts `X-Gnango-User-Id`, `X-Gnango-Shop-Id`, `X-Gnango-Role` and never reads them from the body.
+- Every repository method takes the shop id: another shop's data does not exist.
+- Money is an integer of the smallest unit (XOF has none).
+- Errors always leave as `{"code", "message", "details"}`.
+- Services do not import each other; they talk through events and HTTP.
+
+## Not done yet
+
+The same persistence, handlers and worker for the other four services (all five are done), Keycloak and the gateway, the other services' features (campaigns, orders and payments), OpenAPI contracts, the web app and the mobile app (they can keep calling these APIs once the contracts match), observability, and a production runtime (FrankenPHP or PHP-FPM behind Caddy: the built-in server in the `Containerfile` is for development only).

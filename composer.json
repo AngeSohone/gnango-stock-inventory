@@ -1,0 +1,59 @@
+{
+    "name": "gnango/php-monorepo",
+    "description": "Gnango, PHP version: five Symfony services (account, catalog, inventory, marketing, sales) in one repository",
+    "type": "project",
+    "license": "proprietary",
+    "require": {
+        "doctrine/dbal": "^4.2",
+        "ext-ctype": "*",
+        "ext-iconv": "*",
+        "ext-pdo_pgsql": "*",
+        "php": ">=8.3",
+        "symfony/dotenv": "^7.2",
+        "symfony/framework-bundle": "^7.2",
+        "symfony/runtime": "^7.2",
+        "symfony/uid": "^7.2"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^11.5",
+        "phpstan/phpstan": "^2.0",
+        "friendsofphp/php-cs-fixer": "^3.64"
+    },
+    "autoload": {
+        "psr-4": {
+            "Gnango\\Kernel\\": "libs/kernel/src/",
+            "Gnango\\Account\\": "services/account/src/",
+            "Gnango\\Catalog\\": "services/catalog/src/",
+            "Gnango\\Inventory\\": "services/inventory/src/",
+            "Gnango\\Marketing\\": "services/marketing/src/",
+            "Gnango\\Sales\\": "services/sales/src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Gnango\\Tests\\": "tests/",
+            "Gnango\\Kernel\\Tests\\": "libs/kernel/tests/",
+            "Gnango\\Account\\Tests\\": "services/account/tests/",
+            "Gnango\\Catalog\\Tests\\": "services/catalog/tests/",
+            "Gnango\\Inventory\\Tests\\": "services/inventory/tests/",
+            "Gnango\\Marketing\\Tests\\": "services/marketing/tests/",
+            "Gnango\\Sales\\Tests\\": "services/sales/tests/"
+        }
+    },
+    "config": {
+        "sort-packages": true,
+        "allow-plugins": {
+            "symfony/runtime": true
+        },
+        "optimize-autoloader": true,
+        "platform": {
+            "php": "8.3.0"
+        }
+    },
+    "scripts": {
+        "test": "phpunit",
+        "stan": "phpstan analyse --memory-limit=512M",
+        "cs": "php-cs-fixer fix --dry-run --diff",
+        "cs-fix": "php-cs-fixer fix"
+    }
+}

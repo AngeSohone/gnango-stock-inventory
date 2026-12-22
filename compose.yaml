@@ -1,0 +1,160 @@
+# Local stack: PostgreSQL (one database and one NON-superuser role per persistent service), a one-shot
+# the migrations of the five services, their workers (outbox relay + event consumer) and the five services on plain ports (no gateway yet). Identity comes from the
+# X-Gnango-* headers the gateway will set.
+x-service: &service
+  environment: &env
+    APP_ENV: dev
+    APP_DEBUG: "1"
+    APP_SECRET: dev-secret-change-me
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 3s
+      retries: 20
+
+  migrate-account:
+    build: {context: ., dockerfile: Containerfile, args: {SERVICE: account}}
+    command: ["php", "bin/migrate.php", "account"]
+    environment:
+      DATABASE_URL: postgresql://account:account@postgres:5432/account
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  migrate-inventory:
+    build: {context: ., dockerfile: Containerfile, args: {SERVICE: inventory}}
+    command: ["php", "bin/migrate.php", "inventory"]
+    environment:
+      DATABASE_URL: postgresql://inventory:inventory@postgres:5432/inventory
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  inventory-worker:
+    build: {context: ., dockerfile: Containerfile, args: {SERVICE: inventory}}
+    command: ["php", "bin/worker.php", "inventory"]
+    environment:
+      <<: *env
+      DATABASE_URL: postgresql://inventory:inventory@postgres:5432/inventory
+      EVENTS_DATABASE_URL: postgresql://events:events@postgres:5432/events
+    depends_on:
+      migrate-inventory: {condition: service_completed_successfully}
+
+  migrate-marketing:
+    build: {context: ., dockerfile: Containerfile, args: {SERVICE: marketing}}
+    command: ["php", "bin/migrate.php", "marketing"]
+    environment:
+      DATABASE_URL: postgresql://marketing:marketing@postgres:5432/marketing
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  marketing-worker:
+    build: {context: ., dockerfile: Containerfile, args: {SERVICE: marketing}}
+    command: ["php", "bin/worker.php", "marketing"]
+    environment:
+      <<: *env
+      DATABASE_URL: postgresql://marketing:marketing@postgres:5432/marketing
+      EVENTS_DATABASE_URL: postgresql://events:events@postgres:5432/events
+    depends_on:
+      migrate-marketing: {condition: service_completed_successfully}
+
+  migrate-sales:
+    build: {context: ., dockerfile: Containerfile, args: {SERVICE: sales}}
+    command: ["php", "bin/migrate.php", "sales"]
+    environment:
+      DATABASE_URL: postgresql://sales:sales@postgres:5432/sales
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  sales-worker:
+    build: {context: ., dockerfile: Containerfile, args: {SERVICE: sales}}
+    command: ["php", "bin/worker.php", "sales"]
+    environment:
+      <<: *env
+      DATABASE_URL: postgresql://sales:sales@postgres:5432/sales
+      EVENTS_DATABASE_URL: postgresql://events:events@postgres:5432/events
+    depends_on:
+      migrate-sales: {condition: service_completed_successfully}
+
+  migrate-catalog:
+    build: {context: ., dockerfile: Containerfile, args: {SERVICE: catalog}}
+    command: ["php", "bin/migrate.php", "catalog"]
+    environment:
+      DATABASE_URL: postgresql://catalog:catalog@postgres:5432/catalog
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  catalog-worker:
+    build: {context: ., dockerfile: Containerfile, args: {SERVICE: catalog}}
+    command: ["php", "bin/worker.php", "catalog"]
+    environment:
+      <<: *env
+      DATABASE_URL: postgresql://catalog:catalog@postgres:5432/catalog
+      EVENTS_DATABASE_URL: postgresql://events:events@postgres:5432/events
+    depends_on:
+      migrate-catalog: {condition: service_completed_successfully}
+
+  account-worker:
+    build: {context: ., dockerfile: Containerfile, args: {SERVICE: account}}
+    command: ["php", "bin/worker.php", "account"]
+    environment:
+      <<: *env
+      DATABASE_URL: postgresql://account:account@postgres:5432/account
+      EVENTS_DATABASE_URL: postgresql://events:events@postgres:5432/events
+    depends_on:
+      migrate-account: {condition: service_completed_successfully}
+
+  account:
+    build: {context: ., dockerfile: Containerfile, args: {SERVICE: account}}
+    environment:
+      <<: *env
+      DATABASE_URL: postgresql://account:account@postgres:5432/account
+    ports: ["8101:8000"]
+    depends_on:
+      migrate-account: {condition: service_completed_successfully}
+  catalog:
+    <<: *service
+    build: {context: ., dockerfile: Containerfile, args: {SERVICE: catalog}}
+    environment:
+      <<: *env
+      DATABASE_URL: postgresql://catalog:catalog@postgres:5432/catalog
+    ports: ["8102:8000"]
+    depends_on:
+      migrate-catalog: {condition: service_completed_successfully}
+  inventory:
+    <<: *service
+    build: {context: ., dockerfile: Containerfile, args: {SERVICE: inventory}}
+    environment:
+      <<: *env
+      DATABASE_URL: postgresql://inventory:inventory@postgres:5432/inventory
+    ports: ["8103:8000"]
+    depends_on:
+      migrate-inventory: {condition: service_completed_successfully}
+  marketing:
+    <<: *service
+    build: {context: ., dockerfile: Containerfile, args: {SERVICE: marketing}}
+    environment:
+      <<: *env
+      DATABASE_URL: postgresql://marketing:marketing@postgres:5432/marketing
+    ports: ["8104:8000"]
+    depends_on:
+      migrate-marketing: {condition: service_completed_successfully}
+  sales:
+    <<: *service
+    build: {context: ., dockerfile: Containerfile, args: {SERVICE: sales}}
+    environment:
+      <<: *env
+      DATABASE_URL: postgresql://sales:sales@postgres:5432/sales
+    ports: ["8105:8000"]
+    depends_on:
+      migrate-sales: {condition: service_completed_successfully}
+
+volumes:
+  pgdata:
