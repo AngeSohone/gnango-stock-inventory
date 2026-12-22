@@ -6,8 +6,12 @@
     "require": {
         "php": ">=8.3",
         "ext-ctype": "*",
+        "ext-exif": "*",
+        "ext-gd": "*",
         "ext-iconv": "*",
         "ext-pdo_pgsql": "*",
+        "ext-zip": "*",
+        "bacon/bacon-qr-code": "^3.0",
         "doctrine/dbal": "^4.2",
         "symfony/dotenv": "^7.2",
         "symfony/framework-bundle": "^7.2",

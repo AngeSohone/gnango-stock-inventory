@@ -2,12 +2,13 @@
 FROM composer:2 AS deps
 WORKDIR /app
 COPY composer.json composer.lock* ./
-RUN composer install --no-dev --no-scripts --no-autoloader --prefer-dist --no-interaction --ignore-platform-req=ext-pdo_pgsql
+RUN composer install --no-dev --no-scripts --no-autoloader --prefer-dist --no-interaction --ignore-platform-req=ext-pdo_pgsql --ignore-platform-req=ext-gd --ignore-platform-req=ext-zip --ignore-platform-req=ext-exif
 
 FROM php:8.3-cli-alpine
-RUN apk add --no-cache libpq \
- && apk add --no-cache --virtual .build libpq-dev $PHPIZE_DEPS \
- && docker-php-ext-install pdo_pgsql \
+RUN apk add --no-cache libpq libpng libjpeg-turbo libwebp libzip ffmpeg \
+ && apk add --no-cache --virtual .build libpq-dev libpng-dev libjpeg-turbo-dev libwebp-dev libzip-dev $PHPIZE_DEPS \
+ && docker-php-ext-configure gd --with-jpeg --with-webp \
+ && docker-php-ext-install pdo_pgsql gd zip exif \
  && apk del .build
 ARG SERVICE
 ENV SERVICE=${SERVICE} APP_ENV=prod APP_DEBUG=0
