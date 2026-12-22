@@ -13,6 +13,7 @@ use Gnango\Account\Domain\Invitation;
 use Gnango\Account\Domain\ProfilePatch;
 use Gnango\Account\Domain\Rates;
 use Gnango\Account\Domain\Shop;
+use Gnango\Kernel\Clock\Clock;
 use Gnango\Kernel\Error\InvalidValue;
 use Gnango\Kernel\Http\GatewayActorResolver;
 use Gnango\Kernel\Http\IfMatch;
@@ -37,6 +38,7 @@ final readonly class ProfileController
         private ChangeMember $changeMember,
         private InviteMember $inviteMember,
         private Invitations $invitations,
+        private Clock $clock,
         private string $webAppUrl,
     ) {
     }
@@ -121,7 +123,7 @@ final readonly class ProfileController
 
     private function shop(Shop $shop): JsonResponse
     {
-        return new JsonResponse($shop->toArray(), 200, ['ETag' => IfMatch::etag($shop->version()), 'Cache-Control' => 'private, no-cache']);
+        return new JsonResponse($shop->toArray($this->clock->now()), 200, ['ETag' => IfMatch::etag($shop->version()), 'Cache-Control' => 'private, no-cache']);
     }
 
     private function team(Shop $shop): JsonResponse

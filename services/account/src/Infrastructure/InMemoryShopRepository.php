@@ -47,6 +47,11 @@ final class InMemoryShopRepository implements ShopRepository
         return array_values(array_filter($this->shops, static fn (Shop $s): bool => $s->member($userId) !== null));
     }
 
+    public function all(): array
+    {
+        return array_values($this->shops);
+    }
+
     private function guardSlug(Shop $shop): void
     {
         if ($this->slugTaken($shop->slug(), $shop->id)) {

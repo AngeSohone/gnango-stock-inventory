@@ -2,14 +2,24 @@
 
 declare(strict_types=1);
 
+use Gnango\Account\Application\Billing;
 use Gnango\Account\Application\CreateShop;
 use Gnango\Account\Application\InvitationRepository;
 use Gnango\Account\Application\InviteMember;
+use Gnango\Account\Application\PlanCatalogue;
+use Gnango\Account\Application\PlanPaymentGateway;
 use Gnango\Account\Application\ShopRepository;
+use Gnango\Account\Application\SubscriptionPaymentRepository;
 use Gnango\Account\Infrastructure\DbalInvitationRepository;
+use Gnango\Account\Infrastructure\DbalPlanCatalogue;
 use Gnango\Account\Infrastructure\DbalShopRepository;
+use Gnango\Account\Infrastructure\DbalSubscriptionPaymentRepository;
 use Gnango\Account\Infrastructure\InMemoryInvitationRepository;
+use Gnango\Account\Infrastructure\InMemoryPlanCatalogue;
 use Gnango\Account\Infrastructure\InMemoryShopRepository;
+use Gnango\Account\Infrastructure\InMemorySubscriptionPaymentRepository;
+use Gnango\Account\Infrastructure\NoPlanGateway;
+use Gnango\Account\Infrastructure\SandboxPlanGateway;
 use Gnango\Account\Interfaces\Api\MeController;
 use Gnango\Account\Interfaces\Api\ProfileController;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
@@ -29,4 +39,12 @@ return static function (ContainerConfigurator $container): void {
     $services->set(InviteMember::class)->arg('$ttlDays', '%env(int:INVITATION_TTL_DAYS)%');
     $services->set(ProfileController::class)->arg('$webAppUrl', '%env(WEB_APP_URL)%');
     $services->set(MeController::class)->arg('$minSupportedAppVersion', '%env(MIN_SUPPORTED_APP_VERSION)%');
+    $test = $container->env() === 'test';
+    $services->alias(PlanCatalogue::class, $test ? InMemoryPlanCatalogue::class : DbalPlanCatalogue::class);
+    $services->alias(SubscriptionPaymentRepository::class, $test ? InMemorySubscriptionPaymentRepository::class : DbalSubscriptionPaymentRepository::class);
+    // paying the plan online: the sandbox page exists in development only; with no provider configured the owner contacts Gnango
+    $container->parameters()->set('env(PAYMENTS_SANDBOX)', 'false');
+    $services->set(Billing::class)->arg('$sandbox', '%env(bool:PAYMENTS_SANDBOX)%');
+    $services->set(SandboxPlanGateway::class)->arg('$webAppUrl', '%env(WEB_APP_URL)%')->arg('$enabled', '%env(bool:PAYMENTS_SANDBOX)%');
+    $services->alias(PlanPaymentGateway::class, $container->env() === 'prod' ? NoPlanGateway::class : SandboxPlanGateway::class);
 };

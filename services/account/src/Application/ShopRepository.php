@@ -22,4 +22,7 @@ interface ShopRepository
 
     /** @return list<Shop> the shops this user is a member of (active or not), asked as the system */
     public function forUser(string $userId): array;
+
+    /** @return list<Shop> every shop, oldest first: platform reports, asked as the system */
+    public function all(): array;
 }

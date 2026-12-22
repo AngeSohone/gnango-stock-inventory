@@ -6,6 +6,7 @@ namespace Gnango\Account\Tests\Integration;
 
 use Doctrine\DBAL\Connection;
 use Gnango\Account\Application\Authorize;
+use Gnango\Account\Application\Billing;
 use Gnango\Account\Application\ChangeMember;
 use Gnango\Account\Application\CreateShop;
 use Gnango\Account\Application\GetShop;
@@ -15,7 +16,10 @@ use Gnango\Account\Application\MyShops;
 use Gnango\Account\Application\UpdateShop;
 use Gnango\Account\Domain\ProfilePatch;
 use Gnango\Account\Infrastructure\DbalInvitationRepository;
+use Gnango\Account\Infrastructure\DbalPlanCatalogue;
 use Gnango\Account\Infrastructure\DbalShopRepository;
+use Gnango\Account\Infrastructure\DbalSubscriptionPaymentRepository;
+use Gnango\Account\Infrastructure\SandboxPlanGateway;
 use Gnango\Kernel\Clock\FixedClock;
 use Gnango\Kernel\Error\AlreadyExists;
 use Gnango\Kernel\Error\NotFound;
@@ -58,7 +62,7 @@ final class AccountPostgresTest extends TestCase
     protected function setUp(): void
     {
         $this->connection = ConnectionFactory::create(self::$url);
-        $this->connection->executeStatement('TRUNCATE shops, shop_members, invitations, outbox');
+        $this->connection->executeStatement('TRUNCATE shops, shop_members, invitations, subscription_payments, plan_settings, outbox');
         $this->clock = new FixedClock(new \DateTimeImmutable('2026-12-05T10:00:00+00:00'));
         $this->uow = new DbalUnitOfWork($this->connection);
         $this->shops = new DbalShopRepository($this->connection);
@@ -141,7 +145,7 @@ final class AccountPostgresTest extends TestCase
 
     private function change(string $id, string $plan = 'business', string $status = 'active', ?string $stripe = 'acct_1'): \Gnango\Account\Domain\Shop
     {
-        $change = new \Gnango\Account\Application\ChangeSubscription($this->shops, new OutboxEventBus($this->connection, $this->clock, 'account'), $this->uow);
+        $change = new \Gnango\Account\Application\ChangeSubscription($this->shops, new OutboxEventBus($this->connection, $this->clock, 'account'), $this->uow, new \Gnango\Account\Infrastructure\InMemoryPlanCatalogue(), $this->clock);
 
         return $change($this->admin(), $id, \Gnango\Account\Domain\Plan::parse($plan), \Gnango\Account\Domain\SubscriptionStatus::parse($status), new \DateTimeImmutable('2027-01-05T10:00:00+00:00'), $stripe, 'spi-1', null);
     }
@@ -170,7 +174,7 @@ final class AccountPostgresTest extends TestCase
 
         $owner = new Actor('0192e3a0-0000-7000-8000-000000000001', $id, Role::OWNER);
         $this->expectException(PermissionDenied::class);
-        (new \Gnango\Account\Application\ChangeSubscription($this->shops, new OutboxEventBus($this->connection, $this->clock, 'account'), $this->uow))($owner, $id, \Gnango\Account\Domain\Plan::BUSINESS, \Gnango\Account\Domain\SubscriptionStatus::ACTIVE, null, null, null, null);
+        (new \Gnango\Account\Application\ChangeSubscription($this->shops, new OutboxEventBus($this->connection, $this->clock, 'account'), $this->uow, new \Gnango\Account\Infrastructure\InMemoryPlanCatalogue(), $this->clock))($owner, $id, \Gnango\Account\Domain\Plan::BUSINESS, \Gnango\Account\Domain\SubscriptionStatus::ACTIVE, null, null, null, null);
     }
 
     private const OWNER = '0192e3a0-0000-7000-8000-0000000000a1';
@@ -310,5 +314,97 @@ final class AccountPostgresTest extends TestCase
         // a shop is only decided about in its own scope
         $this->expectException(PermissionDenied::class);
         $authorize(self::OWNER, '0192e3a0-0000-7000-8000-0000000000f0');
+    }
+
+    private function billing(): Billing
+    {
+        $plans = new DbalPlanCatalogue($this->connection);
+
+        return new Billing(new DbalShopRepository($this->connection, $plans), new DbalSubscriptionPaymentRepository($this->connection), new SandboxPlanGateway('http://localhost:5173', true), $plans, $this->bus(), $this->clock, $this->uow, true);
+    }
+
+    public function testAPlanPaymentExtendsThePeriodOnceEvenIfTheProviderCallsTwice(): void
+    {
+        $shop = $this->selfService();
+        $owner = new Actor(self::OWNER, $shop->id, Role::OWNER);
+        $billing = $this->billing();
+
+        $payment = $billing->start($owner, \Gnango\Account\Domain\Plan::STANDARD, 12);
+        self::assertSame(180000, $payment->amount->amount);
+        self::assertStringStartsWith('http://localhost:5173/billing/sandbox/', (string) $payment->checkoutUrl());
+        self::assertSame(0, (int) $this->connection->fetchOne("SELECT count(*) FROM outbox WHERE routing_key = 'account.subscription.paid.v1'"), 'starting pays nothing');
+
+        $billing->confirm($shop->id, $payment->id, true);
+        $billing->confirm($shop->id, $payment->id, true);
+        $found = $this->uow->transactional($shop->id, fn () => $this->shops->get($shop->id));
+        self::assertSame(['standard', 'active', '2027-12-05', '2026-12-05', 2], [$found?->plan()->value, $found?->status()->value, $found?->endsAt()?->format('Y-m-d'), $found?->periodStart()?->format('Y-m-d'), $found?->subscriptionVersion()]);
+        self::assertSame(1, (int) $this->connection->fetchOne("SELECT count(*) FROM outbox WHERE routing_key = 'account.subscription.paid.v1'"));
+        $changes = $this->connection->fetchFirstColumn("SELECT envelope->>'aggregateversion' FROM outbox WHERE routing_key = 'account.subscription.changed.v1' ORDER BY (envelope->>'aggregateversion')::int");
+        self::assertSame(['1', '2'], $changes, 'the version moved from 1 to 2 once');
+
+        $overview = $billing->overview($owner);
+        self::assertSame(['paid', 'spi', true], [$overview['payments'][0]['status'], $overview['method'], $overview['online']]);
+        self::assertNull($overview['payments'][0]['checkout_url']);
+    }
+
+    public function testAShopSeesItsOwnPaymentsOnly(): void
+    {
+        $a = $this->selfService();
+        $b = $this->selfService('Boutique B', self::VENDOR, 'b@example.com');
+        $billing = $this->billing();
+        $payment = $billing->start(new Actor(self::OWNER, $a->id, Role::OWNER), \Gnango\Account\Domain\Plan::BUSINESS, 1);
+
+        self::assertSame([], $billing->overview(new Actor(self::VENDOR, $b->id, Role::OWNER))['payments']);
+        self::assertSame(0, (int) $this->connection->fetchOne('SELECT count(*) FROM subscription_payments'), 'no scope, nothing');
+        $this->expectException(NotFound::class);
+        $billing->confirm($b->id, $payment->id, true); // another shop's payment
+    }
+
+    public function testASuspensionAndTheFeatureSwitchesSurviveAReload(): void
+    {
+        $shop = $this->selfService();
+        $platform = new \Gnango\Account\Application\Platform($this->shops, new DbalSubscriptionPaymentRepository($this->connection), new DbalPlanCatalogue($this->connection), $this->bus(), $this->clock, $this->uow);
+        $admin = $this->admin();
+        (new \Gnango\Account\Application\ChangeSubscription($this->shops, $this->bus(), $this->uow, new DbalPlanCatalogue($this->connection), $this->clock))($admin, $shop->id, \Gnango\Account\Domain\Plan::STANDARD, \Gnango\Account\Domain\SubscriptionStatus::ACTIVE, new \DateTimeImmutable('2027-01-05T10:00:00+00:00'), null, null, null, ['analytics' => true], new \DateTimeImmutable('2026-12-05T10:00:00+00:00'));
+        $platform->suspend($admin, $shop->id, \Gnango\Account\Domain\SuspensionReason::NON_PAYMENT, 'Facture de novembre');
+
+        $found = $this->uow->transactional($shop->id, fn () => $this->shops->get($shop->id));
+        self::assertSame(['suspended', 'non_payment', 'Facture de novembre', ['analytics' => true], '2026-12-05'], [$found?->status()->value, $found?->suspension()?->reason->value, $found?->suspension()?->note, $found?->overrides(), $found?->periodStart()?->format('Y-m-d')]);
+        $decision = (new Authorize($this->shops, $this->clock, $this->uow))(self::OWNER, $shop->id);
+        self::assertSame([true, 'suspended', []], [$decision['blocked'], $decision['status'], $decision['features']]);
+
+        $platform->recordPayment($admin, $shop->id, \Gnango\Account\Domain\Plan::STANDARD, 1, \Gnango\Account\Domain\PaymentMethod::CASH, null, 'caisse 12');
+        $found = $this->uow->transactional($shop->id, fn () => $this->shops->get($shop->id));
+        self::assertSame(['active', null], [$found?->status()->value, $found?->suspension()]);
+        self::assertSame(['caisse 12'], array_map(static fn ($p): ?string => $p->reference, $platform->paymentsOf($admin, $shop->id)));
+    }
+
+    public function testThePlansAnAdministratorEditedAreStoredAndRead(): void
+    {
+        $platform = new \Gnango\Account\Application\Platform($this->shops, new DbalSubscriptionPaymentRepository($this->connection), new DbalPlanCatalogue($this->connection), $this->bus(), $this->clock, $this->uow);
+        self::assertSame(15000, (new DbalPlanCatalogue($this->connection))->spec(\Gnango\Account\Domain\Plan::STANDARD)->prices['XOF'], 'the defaults of the code');
+
+        $platform->updatePlan($this->admin(), \Gnango\Account\Domain\Plan::STANDARD, ['social.share', 'analytics'], 9, null, ['XOF' => 20000, 'EUR' => 3000]);
+        $fresh = new DbalPlanCatalogue($this->connection); // another process
+        self::assertSame([['social.share', 'analytics'], 9, null, 20000], [$fresh->spec(\Gnango\Account\Domain\Plan::STANDARD)->features, $fresh->spec(\Gnango\Account\Domain\Plan::STANDARD)->maxUsers, $fresh->spec(\Gnango\Account\Domain\Plan::STANDARD)->maxProducts, $fresh->spec(\Gnango\Account\Domain\Plan::STANDARD)->prices['XOF']]);
+        self::assertSame(35000, $fresh->spec(\Gnango\Account\Domain\Plan::BUSINESS)->prices['XOF'], 'a plan never edited keeps its defaults');
+        $platform->updatePlan($this->admin(), \Gnango\Account\Domain\Plan::STANDARD, ['social.share'], 3, 10, ['XOF' => 1]);
+        self::assertSame(3, (new DbalPlanCatalogue($this->connection))->spec(\Gnango\Account\Domain\Plan::STANDARD)->maxUsers, 'saving again replaces');
+        $this->expectException(PermissionDenied::class);
+        $platform->updatePlan(new Actor(self::OWNER, null, Role::OWNER), \Gnango\Account\Domain\Plan::STANDARD, [], null, null, ['XOF' => 1]);
+    }
+
+    public function testTheEarningsAreReadAcrossShopsByTheDayTheMoneyArrived(): void
+    {
+        $a = $this->selfService();
+        $b = $this->selfService('Boutique B', self::VENDOR, 'b@example.com');
+        $platform = new \Gnango\Account\Application\Platform($this->shops, new DbalSubscriptionPaymentRepository($this->connection), new DbalPlanCatalogue($this->connection), $this->bus(), $this->clock, $this->uow);
+        $platform->recordPayment($this->admin(), $a->id, \Gnango\Account\Domain\Plan::STANDARD, 1, \Gnango\Account\Domain\PaymentMethod::CASH, null, null);
+        $platform->recordPayment($this->admin(), $b->id, \Gnango\Account\Domain\Plan::BUSINESS, 2, \Gnango\Account\Domain\PaymentMethod::MOBILE_MONEY, null, null);
+
+        $report = $platform->earnings($this->admin(), new \DateTimeImmutable('2026-12-01T00:00:00+00:00'), new \DateTimeImmutable('2026-12-06T00:00:00+00:00'));
+        self::assertSame([[2, 85000, 12966, 72034]], array_map(static fn (array $t): array => [$t['payments'], $t['gross'], $t['vat'], $t['net']], $report['totals']));
+        $empty = $platform->earnings($this->admin(), new \DateTimeImmutable('2026-12-06T00:00:00+00:00'), new \DateTimeImmutable('2026-12-07T00:00:00+00:00'));
+        self::assertSame([], $empty['lines']);
     }
 }

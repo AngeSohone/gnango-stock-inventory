@@ -43,13 +43,17 @@ final class Shop extends AggregateRoot
         private array $productTypes,
         private array $members,
         private int $version,
-        private Plan $plan,
+        private PlanSpec $spec,
         private SubscriptionStatus $status,
         private ?\DateTimeImmutable $endsAt,
         private int $subscriptionVersion,
         private ?string $stripeAccountId,
         private ?string $spiMerchantId,
         private ?string $paypalMerchantId,
+        private ?\DateTimeImmutable $periodStart,
+        /** @var array<string, bool> a feature an administrator switched on or off for this shop only */
+        private array $overrides,
+        private ?Suspension $suspension,
     ) {
     }
 
@@ -59,7 +63,7 @@ final class Shop extends AggregateRoot
      *
      * @param list<mixed> $productTypes
      */
-    public static function open(string $name, string $country, ?string $currency, string $slug, \DateTimeImmutable $now, array $productTypes = [], ?string $ownerId = null, ?string $ownerEmail = null): self
+    public static function open(string $name, string $country, ?string $currency, string $slug, \DateTimeImmutable $now, array $productTypes = [], ?string $ownerId = null, ?string $ownerEmail = null, ?PlanSpec $starter = null): self
     {
         $country = Markets::normalise($country);
         $market = Markets::marketOf($country);
@@ -71,13 +75,13 @@ final class Shop extends AggregateRoot
             Ids::new(), $now, $country, self::cleanName($name), Slug::check($slug), $chosen, Markets::defaultTaxBp($country),
             $market === Market::UEMOA ? ['fr', 'en'] : ['en', 'fr'], 7, 0, null, null, null, null, [],
             ProductTypes::clean($productTypes), $members, 1,
-            Plan::STARTER, SubscriptionStatus::TRIAL, $now->modify('+'.Plan::TRIAL_DAYS.' days'), 1, null, null, null,
+            $starter ?? Plan::STARTER->defaults(), SubscriptionStatus::TRIAL, $now->modify('+'.Plan::TRIAL_DAYS.' days'), 1, null, null, null, null, [], null,
         );
         $shop->record(new ShopCreated($shop->id, $shop->name, $chosen->value, $country, $market, $shop->slug, $shop->taxBp, $shop->productTypes, $shop->languages, $ownerId));
         foreach ($members as $member) {
             $shop->record(new MemberAdded($shop->id, $member->userId, $member->email, $member->role));
         }
-        $shop->recordSubscription();
+        $shop->recordSubscription($now);
 
         return $shop;
     }
@@ -89,6 +93,7 @@ final class Shop extends AggregateRoot
      * @param list<string>         $productTypes
      * @param array<string, mixed> $manualPayments
      * @param list<Member>         $members
+     * @param array<string, bool>  $overrides
      */
     public static function restore(
         string $id,
@@ -116,8 +121,12 @@ final class Shop extends AggregateRoot
         ?string $stripeAccountId = null,
         ?string $spiMerchantId = null,
         ?string $paypalMerchantId = null,
+        ?PlanSpec $spec = null,
+        ?\DateTimeImmutable $periodStart = null,
+        array $overrides = [],
+        ?Suspension $suspension = null,
     ): self {
-        return new self($id, $createdAt, $country, $name, $slug, Currency::from($currency), $taxBp, $languages, $returnWindowDays, $deliveryFee, $freeDeliveryFrom, $expressFee, $logo, $siret, $manualPayments, $productTypes, $members, $version, $plan, $status, $endsAt, $subscriptionVersion, $stripeAccountId, $spiMerchantId, $paypalMerchantId);
+        return new self($id, $createdAt, $country, $name, $slug, Currency::from($currency), $taxBp, $languages, $returnWindowDays, $deliveryFee, $freeDeliveryFrom, $expressFee, $logo, $siret, $manualPayments, $productTypes, $members, $version, $spec ?? $plan->defaults(), $status, $endsAt, $subscriptionVersion, $stripeAccountId, $spiMerchantId, $paypalMerchantId, $periodStart, $overrides, $suspension);
     }
 
     // -- profile ------------------------------------------------------------------------------------
@@ -406,17 +415,89 @@ final class Shop extends AggregateRoot
     // -- subscription -------------------------------------------------------------------------------
 
     /**
-     * An administrator sets the plan, the period and where the shop is paid (accounts they checked). The same call
-     * again re-sends the state to the other services.
+     * An administrator sets the plan, the period and where the shop is paid (accounts they checked); `$overrides` switch a
+     * feature on or off for this shop only (null puts it back to the plan's). The same call again re-sends the state to the other
+     * services.
+     *
+     * @param array<string, bool|null> $overrides
      */
-    public function changeSubscription(Plan $plan, SubscriptionStatus $status, ?\DateTimeImmutable $endsAt, ?string $stripeAccountId, ?string $spiMerchantId, ?string $paypalMerchantId): void
+    public function changeSubscription(PlanSpec $spec, SubscriptionStatus $status, ?\DateTimeImmutable $endsAt, ?string $stripeAccountId, ?string $spiMerchantId, ?string $paypalMerchantId, \DateTimeImmutable $now, array $overrides = [], ?\DateTimeImmutable $periodStart = null): void
     {
-        [$this->plan, $this->status, $this->endsAt] = [$plan, $status, $endsAt];
+        [$this->spec, $this->status, $this->endsAt] = [$spec, $status, $endsAt];
+        if ($status !== SubscriptionStatus::SUSPENDED) {
+            $this->suspension = null;
+        }
+        $this->periodStart = $periodStart ?? $this->periodStart;
+        foreach ($overrides as $feature => $on) {
+            if (!in_array($feature, Plan::FEATURES, true)) {
+                throw new InvalidValue("unknown feature {$feature}", 'overrides');
+            }
+            if ($on === null) {
+                unset($this->overrides[$feature]);
+            } else {
+                $this->overrides[$feature] = $on;
+            }
+        }
         $this->stripeAccountId = self::account($stripeAccountId, 'stripe_account_id');
         $this->spiMerchantId = self::account($spiMerchantId, 'spi_merchant_id');
         $this->paypalMerchantId = self::account($paypalMerchantId, 'paypal_merchant_id');
         ++$this->subscriptionVersion;
-        $this->recordSubscription();
+        $this->recordSubscription($now);
+    }
+
+    /**
+     * A paid period: extends the running one (or starts today when it ended) and reopens a shop blocked for non-payment. A
+     * suspension for another reason stays until an administrator lifts it.
+     */
+    public function applyPayment(PlanSpec $spec, int $months, \DateTimeImmutable $now): void
+    {
+        if ($spec->plan === Plan::STARTER) {
+            throw new InvalidValue('the Starter demo is free: choose Standard or Business', 'plan');
+        }
+        if ($months < 1 || $months > 24) {
+            throw new InvalidValue('pay for 1 to 24 months', 'months');
+        }
+        $running = $this->spec->plan !== Plan::STARTER && $this->endsAt !== null && $this->endsAt > $now && !$this->status->blocked();
+        if ($this->suspension?->reason === SuspensionReason::NON_PAYMENT) {
+            $this->suspension = null;
+            ++$this->subscriptionVersion;
+            $this->record(new SuspensionLifted($this->id, $this->subscriptionVersion, null));
+        }
+        $start = $running ? $this->endsAt : $now;
+        $this->periodStart = $running ? $this->periodStart : $now;
+        $this->endsAt = Months::add($start, $months);
+        $this->spec = $spec;
+        if ($this->suspension === null) {
+            $this->status = SubscriptionStatus::ACTIVE;
+        }
+        ++$this->subscriptionVersion;
+        $this->recordSubscription($now);
+    }
+
+    public function suspend(SuspensionReason $reason, ?string $note, string $by, \DateTimeImmutable $now): void
+    {
+        $note = $note === null || trim($note) === '' ? null : trim($note);
+        if ($note !== null && mb_strlen($note) > 500) {
+            throw new InvalidValue('the note is limited to 500 characters', 'note');
+        }
+        $this->suspension = new Suspension($reason, $now, $by, $note);
+        $this->status = SubscriptionStatus::SUSPENDED;
+        ++$this->subscriptionVersion;
+        $this->record(new SuspensionApplied($this->id, $this->subscriptionVersion, $reason, $note, $by));
+        $this->recordSubscription($now);
+    }
+
+    /** Lifts the suspension. A period that ended still blocks the shop: record a payment for that. */
+    public function reinstate(?string $by, \DateTimeImmutable $now): void
+    {
+        if ($this->status !== SubscriptionStatus::SUSPENDED && $this->suspension === null) {
+            return;
+        }
+        $this->suspension = null;
+        $this->status = $this->spec->plan === Plan::STARTER ? SubscriptionStatus::TRIAL : SubscriptionStatus::ACTIVE;
+        ++$this->subscriptionVersion;
+        $this->record(new SuspensionLifted($this->id, $this->subscriptionVersion, $by));
+        $this->recordSubscription($now);
     }
 
     public function subscriptionVersion(): int
@@ -426,7 +507,28 @@ final class Shop extends AggregateRoot
 
     public function plan(): Plan
     {
-        return $this->plan;
+        return $this->spec->plan;
+    }
+
+    public function spec(): PlanSpec
+    {
+        return $this->spec;
+    }
+
+    public function periodStart(): ?\DateTimeImmutable
+    {
+        return $this->periodStart;
+    }
+
+    /** @return array<string, bool> */
+    public function overrides(): array
+    {
+        return $this->overrides;
+    }
+
+    public function suspension(): ?Suspension
+    {
+        return $this->suspension;
     }
 
     public function status(): SubscriptionStatus
@@ -452,15 +554,27 @@ final class Shop extends AggregateRoot
     /** @return list<string> nothing while the shop is blocked */
     public function featuresAt(\DateTimeImmutable $now): array
     {
-        return $this->statusAt($now)->blocked() ? [] : $this->plan->features();
+        if ($this->statusAt($now)->blocked()) {
+            return [];
+        }
+        $granted = array_fill_keys($this->spec->features, true);
+        foreach ($this->overrides as $feature => $on) {
+            if ($on) {
+                $granted[$feature] = true;
+            } else {
+                unset($granted[$feature]);
+            }
+        }
+
+        return array_values(array_intersect(Plan::FEATURES, array_keys($granted)));
     }
 
     /** One more person (a member or a pending invitation) must fit in the plan. */
     public function checkRoomForOneMore(int $taken): void
     {
-        $limit = $this->plan->maxUsers();
+        $limit = $this->spec->maxUsers;
         if ($limit !== null && $taken >= $limit) {
-            throw new PlanLimitReached("the {$this->plan->value} plan allows {$limit} users");
+            throw new PlanLimitReached("the {$this->spec->plan->value} plan allows {$limit} users");
         }
     }
 
@@ -479,9 +593,9 @@ final class Shop extends AggregateRoot
         return $this->paypalMerchantId;
     }
 
-    private function recordSubscription(): void
+    private function recordSubscription(\DateTimeImmutable $now): void
     {
-        $this->record(new SubscriptionChanged($this->id, $this->subscriptionVersion, $this->plan, $this->status, $this->endsAt, $this->stripeAccountId, $this->spiMerchantId, $this->paypalMerchantId));
+        $this->record(new SubscriptionChanged($this->id, $this->subscriptionVersion, $this->spec->plan, $this->statusAt($now), $this->endsAt, $this->featuresAt($now), $this->spec->maxUsers, $this->spec->maxProducts, $this->stripeAccountId, $this->spiMerchantId, $this->paypalMerchantId));
     }
 
     /** Identifiers, never secrets: a short token. */
@@ -499,7 +613,7 @@ final class Shop extends AggregateRoot
     }
 
     /** @return array<string, mixed> */
-    public function toArray(): array
+    public function toArray(\DateTimeImmutable $now): array
     {
         $manual = $this->manualPayments;
 
@@ -524,19 +638,34 @@ final class Shop extends AggregateRoot
             'siret' => $this->siret,
             'version' => $this->version,
             'created_at' => $this->createdAt->format(\DATE_ATOM),
-            'subscription' => [
-                'plan' => $this->plan->value,
-                'status' => $this->status->value,
-                'blocked' => $this->status->blocked(),
-                'ends_at' => $this->endsAt?->format(\DATE_ATOM),
-                'features' => $this->plan->features(),
-                'max_users' => $this->plan->maxUsers(),
-                'max_products' => $this->plan->maxProducts(),
-                'stripe_account_id' => $this->stripeAccountId,
-                'spi_merchant_id' => $this->spiMerchantId,
-                'paypal_merchant_id' => $this->paypalMerchantId,
-                'version' => $this->subscriptionVersion,
-            ],
+            'subscription' => $this->subscription($now),
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    public function subscription(\DateTimeImmutable $now): array
+    {
+        $status = $this->statusAt($now);
+        $paid = $this->spec->plan !== Plan::STARTER;
+
+        return [
+            'plan' => $this->spec->plan->value,
+            'status' => $status->value,
+            'blocked' => $status->blocked(),
+            'suspension' => $this->suspension?->toArray(),
+            'trial_ends_at' => $paid ? null : $this->endsAt?->format(\DATE_ATOM),
+            'period_start' => $this->periodStart?->format(\DATE_ATOM),
+            'period_end' => $paid ? $this->endsAt?->format(\DATE_ATOM) : null,
+            'ends_at' => $this->endsAt?->format(\DATE_ATOM),
+            'features' => $this->featuresAt($now),
+            'overrides' => $this->overrides === [] ? new \stdClass() : $this->overrides,
+            'max_users' => $this->spec->maxUsers,
+            'max_products' => $this->spec->maxProducts,
+            'payout_provider' => $this->market() === Market::UEMOA ? 'spi' : 'stripe',
+            'stripe_account_id' => $this->stripeAccountId,
+            'spi_merchant_id' => $this->spiMerchantId,
+            'paypal_merchant_id' => $this->paypalMerchantId,
+            'version' => $this->subscriptionVersion,
         ];
     }
 }

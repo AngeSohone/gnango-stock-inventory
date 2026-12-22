@@ -75,7 +75,7 @@ final class AccountToSalesTest extends TestCase
         self::assertSame([['social.share', 'social.facebook', 'social.whatsapp', 'social.tiktok', 'payments.spi', 'payments.stripe'], false, null], [$known?->features, $known?->blocked, $known?->stripeAccountId], 'the demo has no analysis');
         self::assertFalse($known->allows('analytics'));
 
-        (new ChangeSubscription(new DbalShopRepository($account), $bus, $accountUow))($adminActor, $shop->id, Plan::BUSINESS, SubscriptionStatus::ACTIVE, new \DateTimeImmutable('2027-01-05T10:00:00+00:00'), 'acct_1', null, 'M123');
+        (new ChangeSubscription(new DbalShopRepository($account), $bus, $accountUow, new \Gnango\Account\Infrastructure\InMemoryPlanCatalogue(), $clock))($adminActor, $shop->id, Plan::BUSINESS, SubscriptionStatus::ACTIVE, new \DateTimeImmutable('2027-01-05T10:00:00+00:00'), 'acct_1', null, 'M123');
         self::assertSame(1, $relay->runOnce());
         self::assertSame(1, $consumer->runOnce());
         $known = $salesUow->transactional($shop->id, fn () => $profiles->get($shop->id));
@@ -88,7 +88,7 @@ final class AccountToSalesTest extends TestCase
         $known = $salesUow->transactional($shop->id, fn () => $profiles->get($shop->id));
         self::assertSame([1925, 1500, 'pay@example.com', 2, 'acct_1', true], [$known?->taxBp, $known?->deliveryFee, $known?->paypal, $known?->profileVersion, $known?->stripeAccountId, $known?->allows('analytics')], 'the plan survives a profile update');
 
-        (new ChangeSubscription(new DbalShopRepository($account), $bus, $accountUow))($adminActor, $shop->id, Plan::BUSINESS, SubscriptionStatus::SUSPENDED, null, 'acct_1', null, 'M123');
+        (new ChangeSubscription(new DbalShopRepository($account), $bus, $accountUow, new \Gnango\Account\Infrastructure\InMemoryPlanCatalogue(), $clock))($adminActor, $shop->id, Plan::BUSINESS, SubscriptionStatus::SUSPENDED, null, 'acct_1', null, 'M123');
         $relay->runOnce();
         $consumer->runOnce();
         self::assertTrue($salesUow->transactional($shop->id, fn () => $profiles->get($shop->id))?->blocked);

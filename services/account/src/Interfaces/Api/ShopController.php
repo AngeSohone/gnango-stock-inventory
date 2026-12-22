@@ -9,6 +9,7 @@ use Gnango\Account\Application\CreateShop;
 use Gnango\Account\Application\GetShop;
 use Gnango\Account\Domain\Plan;
 use Gnango\Account\Domain\SubscriptionStatus;
+use Gnango\Kernel\Clock\Clock;
 use Gnango\Kernel\Error\InvalidValue;
 use Gnango\Kernel\Http\GatewayActorResolver;
 use Gnango\Kernel\Http\JsonBody;
@@ -26,6 +27,7 @@ final readonly class ShopController
         private CreateShop $createShop,
         private ChangeSubscription $changeSubscription,
         private GetShop $getShop,
+        private Clock $clock,
     ) {
     }
 
@@ -50,13 +52,13 @@ final readonly class ShopController
             JsonBody::optionalString($body, 'slug', 40),
         );
 
-        return new JsonResponse($shop->toArray(), 201, ['Location' => '/api/v1/shops/'.$shop->id]);
+        return new JsonResponse($shop->toArray($this->clock->now()), 201, ['Location' => '/api/v1/shops/'.$shop->id]);
     }
 
     #[Route('/{id}', methods: ['GET'])]
     public function get(string $id, Request $request): JsonResponse
     {
-        return new JsonResponse(($this->getShop)($this->actors->resolve($request), $id)->toArray());
+        return new JsonResponse(($this->getShop)($this->actors->resolve($request), $id)->toArray($this->clock->now()));
     }
 
     /**
@@ -75,12 +77,7 @@ final readonly class ShopController
 
             return $value;
         };
-        $endsAt = $text('ends_at');
-        try {
-            $ends = $endsAt === null || $endsAt === '' ? null : new \DateTimeImmutable($endsAt);
-        } catch (\Exception) {
-            throw new InvalidValue('ends_at is a date and time like 2027-01-31T23:59:59+00:00', 'ends_at');
-        }
+        $ends = $this->date($text('ends_at'), 'ends_at');
         $shop = ($this->changeSubscription)(
             $this->actors->resolve($request),
             $id,
@@ -90,8 +87,43 @@ final readonly class ShopController
             $text('stripe_account_id'),
             $text('spi_merchant_id'),
             $text('paypal_merchant_id'),
+            $this->overrides($body),
+            $this->date($text('period_start'), 'period_start'),
         );
 
-        return new JsonResponse($shop->toArray());
+        return new JsonResponse($shop->toArray($this->clock->now()));
+    }
+
+    private function date(?string $value, string $field): ?\DateTimeImmutable
+    {
+        try {
+            return $value === null || $value === '' ? null : new \DateTimeImmutable($value);
+        } catch (\Exception) {
+            throw new InvalidValue("{$field} is a date and time like 2027-01-31T23:59:59+00:00", $field);
+        }
+    }
+
+    /**
+     * Features switched on or off for this shop only (`true`/`false`), `null` putting a feature back to the plan's.
+     *
+     * @param array<string, mixed> $body
+     *
+     * @return array<string, bool|null>
+     */
+    private function overrides(array $body): array
+    {
+        $given = $body['overrides'] ?? [];
+        if (!is_array($given) || array_is_list($given) && $given !== []) {
+            throw new InvalidValue('overrides is an object: feature => true, false or null', 'overrides');
+        }
+        $overrides = [];
+        foreach ($given as $feature => $on) {
+            if ($on !== null && !is_bool($on)) {
+                throw new InvalidValue('overrides is an object: feature => true, false or null', 'overrides');
+            }
+            $overrides[(string) $feature] = $on;
+        }
+
+        return $overrides;
     }
 }

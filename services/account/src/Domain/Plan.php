@@ -20,30 +20,20 @@ enum Plan: string
         return self::tryFrom($value) ?? throw new InvalidValue('plan must be starter, standard or business', 'plan');
     }
 
-    /** @return list<string> */
-    public function features(): array
+    /** Every feature a plan can include. */
+    public const FEATURES = ['social.share', 'social.facebook', 'social.whatsapp', 'social.tiktok', 'payments.spi', 'payments.stripe', 'analytics'];
+
+    /** What the code ships; an administrator's changes (plan_settings) replace it. */
+    public function defaults(): PlanSpec
     {
         $social = ['social.share', 'social.facebook', 'social.whatsapp'];
         $payments = ['payments.spi', 'payments.stripe'];
 
         return match ($this) {
-            self::STARTER => [...$social, 'social.tiktok', ...$payments], // the demo offers every social network, to try them all
-            self::STANDARD => [...$social, ...$payments],
-            self::BUSINESS => [...$social, 'social.tiktok', ...$payments, 'analytics'],
+            // the demo offers every social network, to try them all
+            self::STARTER => new PlanSpec($this, [...$social, 'social.tiktok', ...$payments], 2, 200),
+            self::STANDARD => new PlanSpec($this, [...$social, ...$payments], 5, null, ['XOF' => 15000, 'EUR' => 2490, 'USD' => 2790]),
+            self::BUSINESS => new PlanSpec($this, [...$social, 'social.tiktok', ...$payments, 'analytics'], null, null, ['XOF' => 35000, 'EUR' => 5490, 'USD' => 5990]),
         };
-    }
-
-    public function maxUsers(): ?int
-    {
-        return match ($this) {
-            self::STARTER => 2,
-            self::STANDARD => 5,
-            self::BUSINESS => null,
-        };
-    }
-
-    public function maxProducts(): ?int
-    {
-        return $this === self::STARTER ? 200 : null;
     }
 }

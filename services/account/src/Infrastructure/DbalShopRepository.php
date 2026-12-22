@@ -6,20 +6,26 @@ namespace Gnango\Account\Infrastructure;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
+use Gnango\Account\Application\PlanCatalogue;
 use Gnango\Account\Application\ShopRepository;
 use Gnango\Account\Domain\Member;
 use Gnango\Account\Domain\Plan;
 use Gnango\Account\Domain\Shop;
 use Gnango\Account\Domain\SubscriptionStatus;
+use Gnango\Account\Domain\Suspension;
+use Gnango\Account\Domain\SuspensionReason;
 use Gnango\Kernel\Error\AlreadyExists;
 use Gnango\Kernel\Security\Role;
 
 final readonly class DbalShopRepository implements ShopRepository
 {
-    private const COLUMNS = 'id, created_at, country, name, slug, currency, tax_bp, languages, return_window_days, delivery_fee, free_delivery_from, express_fee, logo, siret, manual_payments, product_types, version, plan, status, ends_at, subscription_version, stripe_account_id, spi_merchant_id, paypal_merchant_id';
+    private const COLUMNS = 'id, created_at, country, name, slug, currency, tax_bp, languages, return_window_days, delivery_fee, free_delivery_from, express_fee, logo, siret, manual_payments, product_types, version, plan, status, ends_at, subscription_version, stripe_account_id, spi_merchant_id, paypal_merchant_id, period_start, overrides, suspension_reason, suspension_since, suspension_by, suspension_note';
 
-    public function __construct(private Connection $connection)
+    private PlanCatalogue $plans;
+
+    public function __construct(private Connection $connection, ?PlanCatalogue $plans = null)
     {
+        $this->plans = $plans ?? new InMemoryPlanCatalogue();
     }
 
     public function add(Shop $shop): void
@@ -51,6 +57,18 @@ final readonly class DbalShopRepository implements ShopRepository
         $row = $this->connection->fetchAssociative('SELECT '.self::COLUMNS.' FROM shops WHERE id = ?'.($lock ? ' FOR UPDATE' : ''), [$id]);
 
         return $row === false ? null : $this->shop($row, $this->members([$id])[$id] ?? []);
+    }
+
+    public function all(): array
+    {
+        $ids = array_map('strval', $this->connection->fetchFirstColumn('SELECT id FROM shops ORDER BY created_at, id'));
+        $members = $this->members($ids);
+        $shops = [];
+        foreach ($this->connection->fetchAllAssociative('SELECT '.self::COLUMNS.' FROM shops ORDER BY created_at, id') as $row) {
+            $shops[] = $this->shop($row, $members[(string) $row['id']] ?? []);
+        }
+
+        return $shops;
     }
 
     public function slugTaken(string $slug, ?string $excluding = null): bool
@@ -102,6 +120,12 @@ final readonly class DbalShopRepository implements ShopRepository
             'stripe_account_id' => $shop->stripeAccountId(),
             'spi_merchant_id' => $shop->spiMerchantId(),
             'paypal_merchant_id' => $shop->paypalMerchantId(),
+            'period_start' => $shop->periodStart()?->format('Y-m-d H:i:sP'),
+            'overrides' => json_encode($shop->overrides() === [] ? new \stdClass() : $shop->overrides(), JSON_THROW_ON_ERROR),
+            'suspension_reason' => $shop->suspension()?->reason->value,
+            'suspension_since' => $shop->suspension()?->since->format('Y-m-d H:i:sP'),
+            'suspension_by' => $shop->suspension()?->by,
+            'suspension_note' => $shop->suspension()?->note,
         ];
     }
 
@@ -147,6 +171,10 @@ final readonly class DbalShopRepository implements ShopRepository
         $productTypes = json_decode((string) $row['product_types'], true, 4, JSON_THROW_ON_ERROR);
         /** @var array<string, mixed> $manual */
         $manual = json_decode((string) $row['manual_payments'], true, 8, JSON_THROW_ON_ERROR);
+        /** @var array<string, bool> $overrides */
+        $overrides = json_decode((string) $row['overrides'], true, 4, JSON_THROW_ON_ERROR);
+        $plan = Plan::from((string) $row['plan']);
+        $suspension = $row['suspension_reason'] === null ? null : new Suspension(SuspensionReason::from((string) $row['suspension_reason']), new \DateTimeImmutable((string) $row['suspension_since']), (string) $row['suspension_by'], $text($row['suspension_note']));
 
         return Shop::restore(
             (string) $row['id'],
@@ -167,13 +195,17 @@ final readonly class DbalShopRepository implements ShopRepository
             $productTypes,
             $members,
             (int) $row['version'],
-            Plan::from((string) $row['plan']),
+            $plan,
             SubscriptionStatus::from((string) $row['status']),
             $row['ends_at'] === null ? null : new \DateTimeImmutable((string) $row['ends_at']),
             (int) $row['subscription_version'],
             $text($row['stripe_account_id']),
             $text($row['spi_merchant_id']),
             $text($row['paypal_merchant_id']),
+            $this->plans->spec($plan),
+            $row['period_start'] === null ? null : new \DateTimeImmutable((string) $row['period_start']),
+            $overrides,
+            $suspension,
         );
     }
 }

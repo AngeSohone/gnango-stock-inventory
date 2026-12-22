@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Gnango\Account\Application;
 
+use Gnango\Account\Domain\Plan;
 use Gnango\Account\Domain\Shop;
 use Gnango\Account\Domain\Slug;
 use Gnango\Kernel\Clock\Clock;
@@ -25,6 +26,7 @@ final readonly class CreateShop
         private Clock $clock,
         private UnitOfWork $unitOfWork,
         private bool $selfService = false,
+        private ?PlanCatalogue $plans = null,
     ) {
     }
 
@@ -41,7 +43,7 @@ final readonly class CreateShop
         // the shop does not exist yet, so no shop scope: a platform-level transaction; the shop and its events commit together
         return $this->unitOfWork->system(function () use ($who, $name, $country, $currency, $productTypes, $slug): Shop {
             $address = $slug !== null && $slug !== '' ? $this->free(Slug::check($slug)) : Slug::firstFree($name, fn (string $candidate): bool => $this->shops->slugTaken($candidate));
-            $shop = Shop::open($name, $country, $currency, $address, $this->clock->now(), $productTypes, $who->isAdmin ? null : $who->userId, $who->email);
+            $shop = Shop::open($name, $country, $currency, $address, $this->clock->now(), $productTypes, $who->isAdmin ? null : $who->userId, $who->email, $this->plans?->spec(Plan::STARTER));
             $this->shops->add($shop);
             $this->events->publish($shop->pullEvents());
 
