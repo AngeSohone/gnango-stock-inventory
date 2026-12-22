@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace Gnango\Catalog\Tests\Integration;
 
 use Doctrine\DBAL\Connection;
-use Gnango\Catalog\Application\CreateProduct;
 use Gnango\Catalog\Application\OnShopCreated;
+use Gnango\Catalog\Application\Products;
+use Gnango\Catalog\Domain\VariantSpec;
+use Gnango\Catalog\Infrastructure\DbalCategoryRepository;
 use Gnango\Catalog\Infrastructure\DbalProductRepository;
+use Gnango\Catalog\Infrastructure\DbalProviderRepository;
 use Gnango\Catalog\Infrastructure\DbalShopSettingsRepository;
 use Gnango\Kernel\Clock\FixedClock;
 use Gnango\Kernel\Messaging\BrokerConsumer;
@@ -16,6 +19,7 @@ use Gnango\Kernel\Messaging\DbalInbox;
 use Gnango\Kernel\Messaging\EventPublisher;
 use Gnango\Kernel\Messaging\HandlerRegistry;
 use Gnango\Kernel\Messaging\OutboxRelay;
+use Gnango\Kernel\Money\Money;
 use Gnango\Kernel\Persistence\ConnectionFactory;
 use Gnango\Kernel\Persistence\DbalUnitOfWork;
 use Gnango\Kernel\Persistence\OutboxEventBus;
@@ -60,7 +64,7 @@ final class MessagingPostgresTest extends TestCase
     {
         $this->catalog = ConnectionFactory::create(self::$catalogUrl);
         $this->events = ConnectionFactory::create(self::$eventsUrl);
-        $this->catalog->executeStatement('TRUNCATE products, variants, outbox, inbox, shop_settings CASCADE');
+        $this->catalog->executeStatement('TRUNCATE products, variants, categories, providers, outbox, inbox, shop_settings CASCADE');
         (new BrokerPublisher($this->events))->publish(['id' => 'warmup', 'type' => 'warmup']); // creates the broker tables
         $this->events->executeStatement('TRUNCATE broker_events, broker_subscriptions, broker_deliveries CASCADE');
         $this->clock = new FixedClock(new \DateTimeImmutable('2026-12-05T10:00:00+00:00'));
@@ -75,10 +79,12 @@ final class MessagingPostgresTest extends TestCase
     private function createProduct(string $shop, string $sku): string
     {
         $uow = new DbalUnitOfWork($this->catalog);
-        $create = new CreateProduct(new DbalProductRepository($this->catalog), new OutboxEventBus($this->catalog, $this->clock, 'catalog'), $this->clock, $uow);
+        $settings = new DbalShopSettingsRepository($this->catalog);
+        $uow->transactional($shop, fn () => $settings->save($shop, 'Shop', 'XOF', null));
+        $create = new Products(new DbalProductRepository($this->catalog), new DbalCategoryRepository($this->catalog), new DbalProviderRepository($this->catalog), $settings, new OutboxEventBus($this->catalog, $this->clock, 'catalog'), $this->clock, $uow);
         $owner = new Actor(self::OWNER, $shop, Role::OWNER);
 
-        return $create($owner, 'Wax', [['sku' => $sku, 'name' => null, 'amount' => 100, 'currency' => 'XOF']])->id;
+        return $create->create($owner, 'Wax', [new VariantSpec([Money::of(100, 'XOF')], $sku)])->id;
     }
 
     private function relay(?EventPublisher $publisher = null): OutboxRelay

@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 namespace Gnango\Tests\Integration;
 
-use Gnango\Catalog\Application\CreateProduct;
+use Gnango\Catalog\Application\Products;
+use Gnango\Catalog\Domain\VariantSpec;
+use Gnango\Catalog\Infrastructure\DbalCategoryRepository;
 use Gnango\Catalog\Infrastructure\DbalProductRepository;
+use Gnango\Catalog\Infrastructure\DbalProviderRepository;
+use Gnango\Catalog\Infrastructure\DbalShopSettingsRepository;
 use Gnango\Inventory\Application\AdjustStock;
 use Gnango\Inventory\Application\DefaultLocation;
 use Gnango\Inventory\Application\OnProductCreated;
@@ -18,6 +22,7 @@ use Gnango\Kernel\Messaging\BrokerPublisher;
 use Gnango\Kernel\Messaging\DbalInbox;
 use Gnango\Kernel\Messaging\HandlerRegistry;
 use Gnango\Kernel\Messaging\OutboxRelay;
+use Gnango\Kernel\Money\Money;
 use Gnango\Kernel\Persistence\ConnectionFactory;
 use Gnango\Kernel\Persistence\DbalUnitOfWork;
 use Gnango\Kernel\Persistence\OutboxEventBus;
@@ -61,16 +66,22 @@ final class CatalogToInventoryTest extends TestCase
         $consumer->start();
 
         $owner = new Actor('0192e3a0-0000-7000-8000-000000000001', self::SHOP, Role::OWNER);
-        $product = (new CreateProduct(new DbalProductRepository($catalog), new OutboxEventBus($catalog, $clock, 'catalog'), $clock, new DbalUnitOfWork($catalog)))(
-            $owner,
-            'Wax Hollandais',
-            [['sku' => 'WAX-1', 'name' => 'Bleu', 'amount' => 15000, 'currency' => 'XOF']],
-        );
+        $settings = new DbalShopSettingsRepository($catalog);
+        (new DbalUnitOfWork($catalog))->transactional(self::SHOP, fn () => $settings->save(self::SHOP, 'Shop', 'XOF', null));
+        $product = (new Products(
+            new DbalProductRepository($catalog),
+            new DbalCategoryRepository($catalog),
+            new DbalProviderRepository($catalog),
+            $settings,
+            new OutboxEventBus($catalog, $clock, 'catalog'),
+            $clock,
+            new DbalUnitOfWork($catalog),
+        ))->create($owner, 'Wax Hollandais', [new VariantSpec([Money::of(15000, 'XOF')], 'WAX-1', title: 'Bleu')]);
         self::assertSame(1, (new OutboxRelay($catalog, new BrokerPublisher($events)))->runOnce());
         self::assertSame(1, $consumer->runOnce());
 
         $adjust = new AdjustStock($stock, new DefaultLocation($stock), $variants, new OutboxEventBus($inventory, $clock, 'inventory'), $clock, $uow);
-        $result = $adjust($owner, $product->variants[0]->id, 20, MovementReason::OPENING);
+        $result = $adjust($owner, $product->variants()[0]->id, 20, MovementReason::OPENING);
         self::assertSame([20, 'Wax Hollandais - Bleu'], [$result['item']->onHand(), $result['item']->label]);
         $catalog->close();
         $inventory->close();

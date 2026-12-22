@@ -15,8 +15,8 @@ enum Role: string
     {
         return match ($this) {
             self::ADMIN => [Permission::SHOPS_MANAGE],
-            self::OWNER => [Permission::SHOP_READ, Permission::SHOP_WRITE, Permission::MEMBERS_MANAGE, Permission::PAYOUTS_MANAGE, Permission::BILLING_MANAGE, Permission::CATALOG_READ, Permission::CATALOG_WRITE, Permission::STOCK_READ, Permission::STOCK_WRITE, Permission::SOCIAL_READ, Permission::SOCIAL_WRITE, Permission::SALES_READ, Permission::SALES_WRITE, Permission::SALES_MANAGE, Permission::COSTS_READ, Permission::CUSTOMERS_READ, Permission::CUSTOMERS_WRITE],
-            self::VENDOR => [Permission::SHOP_READ, Permission::CATALOG_READ, Permission::STOCK_READ, Permission::SALES_READ, Permission::SALES_WRITE, Permission::CUSTOMERS_READ, Permission::CUSTOMERS_WRITE],
+            self::OWNER => [Permission::SHOP_READ, Permission::SHOP_WRITE, Permission::MEMBERS_MANAGE, Permission::PAYOUTS_MANAGE, Permission::BILLING_MANAGE, Permission::CATALOG_READ, Permission::CATALOG_WRITE, Permission::COST_READ, Permission::PROVIDERS_READ, Permission::PROVIDERS_WRITE, Permission::STOCK_READ, Permission::STOCK_WRITE, Permission::SOCIAL_READ, Permission::SOCIAL_WRITE, Permission::SALES_READ, Permission::SALES_WRITE, Permission::SALES_MANAGE, Permission::COSTS_READ, Permission::CUSTOMERS_READ, Permission::CUSTOMERS_WRITE],
+            self::VENDOR => [Permission::SHOP_READ, Permission::CATALOG_READ, Permission::PROVIDERS_READ, Permission::STOCK_READ, Permission::SALES_READ, Permission::SALES_WRITE, Permission::CUSTOMERS_READ, Permission::CUSTOMERS_WRITE],
         };
     }
 }

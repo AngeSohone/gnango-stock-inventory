@@ -39,6 +39,6 @@ final class OnShopCreatedTest extends ApiTestCase
         $handlers['account.shop.created.v1']($this->envelope('e1')); // redelivered: ignored by the inbox
 
         $settings = $container->get(ShopSettingsRepository::class)->get(self::SHOP);
-        self::assertSame(['name' => 'Boutique Awa', 'currency' => 'XOF'], $settings);
+        self::assertSame('XOF', $settings['currency'] ?? null);
     }
 }

@@ -13,12 +13,12 @@ final readonly class DbalShopSettingsRepository implements ShopSettingsRepositor
     {
     }
 
-    public function save(string $shopId, string $name, string $currency): void
+    public function save(string $shopId, string $name, string $currency, ?string $taxRate = null): void
     {
         $this->connection->executeStatement(
-            'INSERT INTO shop_settings (shop_id, name, currency) VALUES (?, ?, ?)
-             ON CONFLICT (shop_id) DO UPDATE SET name = EXCLUDED.name, currency = EXCLUDED.currency',
-            [$shopId, $name, $currency],
+            'INSERT INTO shop_settings (shop_id, name, currency, tax_rate) VALUES (?, ?, ?, coalesce(?::numeric, 0))
+             ON CONFLICT (shop_id) DO UPDATE SET name = EXCLUDED.name, currency = EXCLUDED.currency, tax_rate = CASE WHEN ?::numeric IS NULL THEN shop_settings.tax_rate ELSE EXCLUDED.tax_rate END',
+            [$shopId, $name, $currency, $taxRate, $taxRate],
         );
     }
 

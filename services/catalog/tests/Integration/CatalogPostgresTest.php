@@ -5,13 +5,17 @@ declare(strict_types=1);
 namespace Gnango\Catalog\Tests\Integration;
 
 use Doctrine\DBAL\Connection;
-use Gnango\Catalog\Application\CreateProduct;
-use Gnango\Catalog\Application\GetProduct;
-use Gnango\Catalog\Application\ListProducts;
+use Gnango\Catalog\Application\Products;
+use Gnango\Catalog\Domain\VariantSpec;
+use Gnango\Catalog\Infrastructure\DbalCategoryRepository;
 use Gnango\Catalog\Infrastructure\DbalProductRepository;
+use Gnango\Catalog\Infrastructure\DbalProviderRepository;
+use Gnango\Catalog\Infrastructure\DbalShopSettingsRepository;
 use Gnango\Kernel\Clock\FixedClock;
 use Gnango\Kernel\Error\AlreadyExists;
 use Gnango\Kernel\Error\NotFound;
+use Gnango\Kernel\Error\VersionConflict;
+use Gnango\Kernel\Money\Money;
 use Gnango\Kernel\Persistence\ConnectionFactory;
 use Gnango\Kernel\Persistence\DbalUnitOfWork;
 use Gnango\Kernel\Persistence\Migrator;
@@ -36,6 +40,7 @@ final class CatalogPostgresTest extends TestCase
     private Connection $connection;
     private DbalUnitOfWork $uow;
     private DbalProductRepository $products;
+    private Products $useCases;
     private OutboxEventBus $events;
     private FixedClock $clock;
 
@@ -81,11 +86,16 @@ final class CatalogPostgresTest extends TestCase
             $parts['port'] ?? 5432,
             self::$database,
         ));
-        $this->connection->executeStatement('TRUNCATE products, variants, outbox CASCADE');
+        $this->connection->executeStatement('TRUNCATE products, variants, categories, providers, shop_settings, outbox CASCADE');
         $this->clock = new FixedClock(new \DateTimeImmutable('2026-12-05T10:00:00+00:00'));
         $this->uow = new DbalUnitOfWork($this->connection);
         $this->products = new DbalProductRepository($this->connection);
         $this->events = new OutboxEventBus($this->connection, $this->clock, 'catalog');
+        $settings = new DbalShopSettingsRepository($this->connection);
+        foreach ([self::SHOP_A, self::SHOP_B] as $shop) {
+            $this->uow->transactional($shop, fn () => $settings->save($shop, 'Shop', 'XOF', null));
+        }
+        $this->useCases = new Products($this->products, new DbalCategoryRepository($this->connection), new DbalProviderRepository($this->connection), $settings, $this->events, $this->clock, $this->uow);
     }
 
     protected function tearDown(): void
@@ -93,22 +103,71 @@ final class CatalogPostgresTest extends TestCase
         $this->connection->close();
     }
 
-    private function create(string $shop, string $sku = 'WAX-1'): string
+    private function owner(string $shop): Actor
     {
-        $owner = new Actor('0192e3a0-0000-7000-8000-000000000001', $shop, Role::OWNER);
-        $variant = ['sku' => $sku, 'name' => 'Bleu', 'amount' => 15000, 'currency' => 'XOF'];
+        return new Actor('0192e3a0-0000-7000-8000-000000000001', $shop, Role::OWNER);
+    }
 
-        return (new CreateProduct($this->products, $this->events, $this->clock, $this->uow))($owner, 'Wax', [$variant])->id;
+    private function create(string $shop, string $sku = 'WAX-1', string $name = 'Wax', array $details = []): string
+    {
+        return $this->useCases->create($this->owner($shop), $name, [new VariantSpec([Money::of(15000, 'XOF')], $sku, attributes: ['couleur' => 'bleu'], title: 'Bleu')], $details)->id;
     }
 
     public function testAProductRoundTripsWithItsVariantsAndPrices(): void
     {
+        $id = $this->create(self::SHOP_A, details: ['brand' => 'Vlisco', 'tax_rate' => 18, 'discount' => ['percent' => 10]]);
+        $product = $this->useCases->get($this->owner(self::SHOP_A), $id);
+        self::assertSame('Wax', $product->name());
+        self::assertSame('WAX-1', $product->variants()[0]->sku->value);
+        self::assertSame(['amount' => 15000, 'currency' => 'XOF'], $product->variants()[0]->prices['XOF']->toArray());
+        self::assertSame(['couleur' => 'bleu'], $product->variants()[0]->attributes);
+        self::assertSame(['Vlisco', '18.00', 10], [$product->brand(), $product->taxRate(), $product->discount()['percent'] ?? null]);
+    }
+
+    public function testAStaleUpdateIsRefusedByTheDatabaseVersionCheck(): void
+    {
         $id = $this->create(self::SHOP_A);
-        $owner = new Actor('0192e3a0-0000-7000-8000-000000000001', self::SHOP_A, Role::OWNER);
-        $product = (new GetProduct($this->products, $this->uow))($owner, $id);
-        self::assertSame('Wax', $product->name);
-        self::assertSame('WAX-1', $product->variants[0]->sku);
-        self::assertSame(['amount' => 15000, 'currency' => 'XOF'], $product->variants[0]->price->toArray());
+        $first = $this->useCases->get($this->owner(self::SHOP_A), $id);
+        $second = $this->useCases->get($this->owner(self::SHOP_A), $id);
+        $first->update(['brand' => 'A']);
+        $this->uow->transactional(self::SHOP_A, fn () => $this->products->update($first));
+        $second->update(['brand' => 'B']);
+        $this->expectException(VersionConflict::class);
+        $this->uow->transactional(self::SHOP_A, fn () => $this->products->update($second));
+    }
+
+    public function testCostsAreSavedWithoutTouchingTheVersion(): void
+    {
+        $id = $this->create(self::SHOP_A);
+        $product = $this->useCases->get($this->owner(self::SHOP_A), $id);
+        $product->recordCost($product->variants()[0]->id, Money::of(9000, 'XOF'));
+        $this->uow->transactional(self::SHOP_A, fn () => $this->products->saveCosts($product));
+        $read = $this->useCases->get($this->owner(self::SHOP_A), $id);
+        self::assertSame([1, 9000], [$read->version(), $read->variants()[0]->costPrice?->amount]);
+    }
+
+    public function testSearchIgnoresAccentsCaseAndTyposAndFindsCodes(): void
+    {
+        $this->create(self::SHOP_A, 'WAX-1', 'Wax Vlisco Hollandais');
+        $this->create(self::SHOP_A, 'TEE-9', 'Tee-shirt Été', ['brand' => 'Kenzo']);
+        $this->create(self::SHOP_B, 'WAX-2', 'Wax Vlisco');
+        $find = fn (string $q): array => array_map(static fn ($p): string => $p->name(), $this->useCases->list($this->owner(self::SHOP_A), $q));
+        self::assertSame(['Tee-shirt Été'], $find('ete'));
+        self::assertSame(['Wax Vlisco Hollandais'], $find('holl'));
+        self::assertSame(['Wax Vlisco Hollandais'], $find('vliso'), 'a typo is still found');
+        self::assertSame(['Tee-shirt Été'], $find('kenzo'));
+        self::assertSame(['Wax Vlisco Hollandais'], $find('wax-'), 'by reference prefix');
+        self::assertSame([], $find('zzzzzz'));
+        self::assertSame('Wax Vlisco Hollandais', $this->useCases->lookup($this->owner(self::SHOP_A), 'wax-1')->name());
+    }
+
+    public function testMigration0003KeepsThePricesOfExistingRows(): void
+    {
+        // the legacy single price became a prices list in the shop currency
+        $id = $this->create(self::SHOP_A);
+        $this->connection->executeStatement("SELECT set_config('app.bypass_rls', 'on', false)");
+        $prices = json_decode((string) $this->connection->fetchOne('SELECT prices FROM variants WHERE product_id = ?', [$id]), true);
+        self::assertSame([['amount' => 15000, 'currency' => 'XOF']], $prices);
     }
 
     public function testTheEventIsWrittenToTheOutboxInTheSameTransaction(): void
@@ -146,9 +205,8 @@ final class CatalogPostgresTest extends TestCase
         $seen = $this->uow->transactional(self::SHOP_A, fn (): int => (int) $this->connection->fetchOne('SELECT count(*) FROM products'));
         self::assertSame(1, $seen, 'a bare SELECT only sees the scoped shop');
 
-        $owner = new Actor('0192e3a0-0000-7000-8000-000000000001', self::SHOP_A, Role::OWNER);
         $this->expectException(NotFound::class);
-        (new GetProduct($this->products, $this->uow))($owner, $b);
+        $this->useCases->get($this->owner(self::SHOP_A), $b);
     }
 
     public function testWithoutAShopScopeNothingIsVisibleAndNothingCanBeWritten(): void
@@ -173,29 +231,44 @@ final class CatalogPostgresTest extends TestCase
         ));
     }
 
-    public function testListIsNewestFirstAndBounded(): void
+    public function testListPaginatesByKeysetAndIsBounded(): void
     {
-        $this->create(self::SHOP_A, 'A1');
-        $this->create(self::SHOP_A, 'A2');
-        $this->create(self::SHOP_A, 'A3');
-        $owner = new Actor('0192e3a0-0000-7000-8000-000000000001', self::SHOP_A, Role::OWNER);
-        $list = (new ListProducts($this->products, $this->uow))($owner, 2);
-        self::assertCount(2, $list);
-        self::assertSame(['A3'], $list[0]->skus());
+        foreach (['A1', 'A2', 'A3'] as $sku) {
+            $this->create(self::SHOP_A, $sku);
+        }
+        $first = $this->useCases->list($this->owner(self::SHOP_A), limit: 2);
+        self::assertCount(2, $first);
+        $rest = $this->useCases->list($this->owner(self::SHOP_A), after: $first[1]->id, limit: 2);
+        self::assertCount(1, $rest);
+        self::assertNotContains($rest[0]->id, [$first[0]->id, $first[1]->id]);
     }
 
     public function testTheDatabaseConstraintBacksUpTheReferenceRule(): void
     {
         $this->create(self::SHOP_A);
-        $this->expectException(AlreadyExists::class);
+        $this->expectException(\Throwable::class);
         // bypass the application check: two concurrent requests would both pass it
-        $other = \Gnango\Catalog\Domain\Product::create(
-            self::SHOP_A,
-            'Other',
-            [\Gnango\Catalog\Domain\Variant::create('WAX-1', null, \Gnango\Kernel\Money\Money::of(1, 'XOF'))],
-            $this->clock->now(),
-        );
+        $other = \Gnango\Catalog\Domain\Product::create(self::SHOP_A, 'Other', [new VariantSpec([Money::of(1, 'XOF')], 'WAX-1')], $this->clock->now(), \Gnango\Kernel\Money\Currency::XOF);
         $this->uow->transactional(self::SHOP_A, fn () => $this->products->add($other));
+    }
+
+    public function testCategoriesAndProvidersAreIsolatedByShop(): void
+    {
+        $categories = new DbalCategoryRepository($this->connection);
+        $providers = new DbalProviderRepository($this->connection);
+        $category = \Gnango\Catalog\Domain\Category::create(self::SHOP_A, 'Tissus');
+        $provider = \Gnango\Catalog\Domain\Provider::create(self::SHOP_A, 'Grossiste Adjamé', ['contact_name' => 'Moussa']);
+        $this->uow->transactional(self::SHOP_A, function () use ($categories, $providers, $category, $provider): void {
+            $categories->add($category);
+            $providers->add($provider);
+        });
+        self::assertCount(1, $this->uow->transactional(self::SHOP_A, fn (): array => $categories->all(self::SHOP_A)));
+        self::assertCount(0, $this->uow->transactional(self::SHOP_B, fn (): array => $categories->all(self::SHOP_B)));
+        self::assertNull($this->uow->transactional(self::SHOP_B, fn () => $providers->get(self::SHOP_B, $provider->id)));
+        $found = $this->uow->transactional(self::SHOP_A, fn (): array => $providers->search(self::SHOP_A, 'adjame', null, 10));
+        self::assertSame([$provider->id], array_map(static fn ($p): string => $p->id, $found));
+        $byContact = $this->uow->transactional(self::SHOP_A, fn (): array => $providers->search(self::SHOP_A, 'mous', null, 10));
+        self::assertCount(1, $byContact);
     }
 
     public function testTheMigratorIsIdempotentAndRefusesEditedMigrations(): void

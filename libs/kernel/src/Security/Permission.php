@@ -14,6 +14,9 @@ enum Permission: string
     case BILLING_MANAGE = 'account.billing.manage'; // the plan and its payments: the owner only
     case CATALOG_READ = 'catalog.read';
     case CATALOG_WRITE = 'catalog.write';
+    case COST_READ = 'catalog.cost.read'; // purchase prices on variants: the owner only
+    case PROVIDERS_READ = 'catalog.providers.read';
+    case PROVIDERS_WRITE = 'catalog.providers.write';
     case STOCK_READ = 'inventory.stock.read';
     case STOCK_WRITE = 'inventory.stock.write';
     case SOCIAL_READ = 'marketing.social.read';

@@ -11,7 +11,7 @@ final class InMemoryShopSettingsRepository implements ShopSettingsRepository
     /** @var array<string, array{name: string, currency: string}> */
     private array $settings = [];
 
-    public function save(string $shopId, string $name, string $currency): void
+    public function save(string $shopId, string $name, string $currency, ?string $taxRate = null): void
     {
         $this->settings[$shopId] = ['name' => $name, 'currency' => $currency];
     }
