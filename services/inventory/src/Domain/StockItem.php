@@ -73,6 +73,9 @@ final class StockItem extends AggregateRoot
         if ($reason === MovementReason::LOSS && $quantity > 0) {
             throw new InvalidValue('a loss must decrease stock', 'quantity');
         }
+        if ($reason === MovementReason::RETURN && $quantity < 0) {
+            throw new InvalidValue('a return must increase stock', 'quantity');
+        }
         if ($reason === MovementReason::SALE && $quantity > 0) {
             throw new InvalidValue('a sale must decrease stock', 'quantity');
         }

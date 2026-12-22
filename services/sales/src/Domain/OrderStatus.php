@@ -6,7 +6,8 @@ namespace Gnango\Sales\Domain;
 
 enum OrderStatus: string
 {
-    case PENDING = 'pending';
+    case CREATED = 'created'; // taken, not paid yet
     case PAID = 'paid';
-    case CANCELLED = 'cancelled';
+    case SHIPPED = 'shipped';
+    case REFUNDED = 'refunded';
 }

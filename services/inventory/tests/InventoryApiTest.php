@@ -68,6 +68,26 @@ final class InventoryApiTest extends ApiTestCase
         self::assertSame(['sale', '0192e3a0-0000-7000-8000-0000000000e1'], [$journal['items'][0]['reason'], $journal['items'][0]['reference']]);
     }
 
+    public function testARefundedOrderBringsItsQuantitiesBackOnceAndCannotBeEnteredByHand(): void
+    {
+        $this->productCreated();
+        $this->call('POST', '/api/v1/stock/adjustments', $this->adjust(10), $this->as('owner', self::SHOP));
+        $handlers = $this->kernel->getContainer()->get(HandlerRegistry::class)->callables();
+        $envelope = static fn (string $id, string $type): array => ['id' => $id, 'type' => $type, 'source' => 'sales', 'shopid' => self::SHOP, 'data' => [
+            'order_id' => '0192e3a0-0000-7000-8000-0000000000e1', 'lines' => [['variant_id' => self::VARIANT, 'sku' => 'WAX-1', 'quantity' => 3]],
+        ]];
+        $handlers['sales.order.paid.v1']($envelope('evt-p', 'sales.order.paid.v1'));
+        $handlers['sales.order.refunded.v1']($envelope('evt-r', 'sales.order.refunded.v1'));
+        $handlers['sales.order.refunded.v1']($envelope('evt-r', 'sales.order.refunded.v1')); // redelivered
+
+        [, $list] = $this->call('GET', '/api/v1/stock', null, $this->as('vendor', self::SHOP));
+        self::assertSame(10, $list['items'][0]['on_hand']);
+        [, $journal] = $this->call('GET', '/api/v1/stock/'.self::VARIANT.'/movements', null, $this->as('vendor', self::SHOP));
+        self::assertSame(['return', 'sale', 'supply'], array_column($journal['items'], 'reason'));
+        [$status] = $this->call('POST', '/api/v1/stock/adjustments', $this->adjust(1, 'return'), $this->as('owner', self::SHOP));
+        self::assertSame(422, $status);
+    }
+
     public function testRemovingMoreThanIsInStockIsRefusedWith409(): void
     {
         $this->productCreated();

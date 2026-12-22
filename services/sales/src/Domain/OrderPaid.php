@@ -10,8 +10,17 @@ use Gnango\Kernel\Event\DomainEvent;
 final readonly class OrderPaid implements DomainEvent
 {
     /** @param list<array<string, mixed>> $lines */
-    public function __construct(public string $orderId, public string $shopId, public int $total, public string $currency, public string $method, public array $lines)
-    {
+    public function __construct(
+        public string $orderId,
+        public string $shopId,
+        public string $number,
+        public string $channel,
+        public int $total,
+        public string $currency,
+        public string $method,
+        public string $receiptNumber,
+        public array $lines,
+    ) {
     }
 
     public function type(): string
@@ -33,8 +42,11 @@ final readonly class OrderPaid implements DomainEvent
     {
         return [
             'order_id' => $this->orderId,
+            'number' => $this->number,
+            'channel' => $this->channel,
             'total' => ['amount' => $this->total, 'currency' => $this->currency],
             'payment_method' => $this->method,
+            'receipt_number' => $this->receiptNumber,
             'lines' => $this->lines,
         ];
     }

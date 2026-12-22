@@ -4,18 +4,23 @@ declare(strict_types=1);
 
 namespace Gnango\Sales\Application;
 
+use Gnango\Sales\Domain\Channel;
 use Gnango\Sales\Domain\Order;
+use Gnango\Sales\Domain\OrderStatus;
 
 interface OrderRepository
 {
     public function add(Order $order): void;
 
-    /** Writes the status, payment and version of an order that already exists (its lines never change). */
+    /** Writes what changes in an order that already exists (status, payment, receipt, tracking, refund); its lines never change. */
     public function update(Order $order): void;
 
-    /** `$lock` holds the row until the end of the transaction: an order is paid or cancelled once. */
+    /** `$lock` holds the row until the end of the transaction: an order is paid or refunded once. */
     public function get(string $shopId, string $id, bool $lock = false): ?Order;
 
+    /** By the public link: the shop is not known yet, so this runs in a platform-level (system) transaction. */
+    public function byToken(string $token, bool $lock = false): ?Order;
+
     /** @return list<Order> newest first */
-    public function list(string $shopId, int $limit): array;
+    public function list(string $shopId, ?OrderStatus $status, ?Channel $channel, int $limit): array;
 }

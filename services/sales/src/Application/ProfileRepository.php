@@ -1,0 +1,18 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Gnango\Sales\Application;
+
+use Gnango\Sales\Domain\ShopProfile;
+
+interface ProfileRepository
+{
+    /** From account: name and currency; the selling settings are kept. */
+    public function save(string $shopId, string $name, string $currency): void;
+
+    public function get(string $shopId): ?ShopProfile;
+
+    /** Writes the selling settings (VAT, delivery, PayPal, bank) of a shop that is known. */
+    public function updateSettings(ShopProfile $profile): void;
+}

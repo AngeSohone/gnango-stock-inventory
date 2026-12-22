@@ -15,4 +15,5 @@ enum Permission: string
     case SOCIAL_WRITE = 'marketing.social.write';
     case SALES_READ = 'sales.orders.read';
     case SALES_WRITE = 'sales.orders.write';
+    case SALES_MANAGE = 'sales.manage'; // settings, confirming a payment, refunding: the owner only
 }
