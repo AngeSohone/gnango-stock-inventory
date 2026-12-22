@@ -450,6 +450,61 @@ final class Shop extends AggregateRoot
     }
 
     /**
+     * An administrator's partial change: plan, demo end, paid period, feature switches and payment accounts. What is not given stays.
+     *
+     * @param array<string, bool|null> $overrides
+     * @param ?array{bool, ?string}    $spi       [enabled, account id]
+     * @param ?array{bool, ?string}    $stripe    [enabled, account id]
+     */
+    public function adjustSubscription(?PlanSpec $spec, ?\DateTimeImmutable $trialEndsAt, ?\DateTimeImmutable $periodStart, ?\DateTimeImmutable $periodEnd, array $overrides, ?array $spi, ?array $stripe, \DateTimeImmutable $now): void
+    {
+        $target = $spec ?? $this->spec;
+        $paid = $target->plan !== Plan::STARTER;
+        $wasPaid = $this->spec->plan !== Plan::STARTER;
+        if ($trialEndsAt !== null && $paid) {
+            throw new InvalidValue('the end of the demo only applies to the Starter plan', 'trial_ends_at');
+        }
+        if ($periodEnd !== null && !$paid) {
+            throw new InvalidValue('the paid period only applies to the Standard and Business plans', 'period_end');
+        }
+        if ($paid && !$wasPaid && $periodEnd === null) {
+            throw new InvalidValue('give the end of the paid period', 'period_end');
+        }
+        if (!$paid && $wasPaid && $trialEndsAt === null) {
+            throw new InvalidValue('give the end of the demo', 'trial_ends_at');
+        }
+        $ends = $trialEndsAt ?? $periodEnd ?? $this->endsAt;
+        $status = $this->status === SubscriptionStatus::SUSPENDED ? SubscriptionStatus::SUSPENDED : ($paid ? SubscriptionStatus::ACTIVE : SubscriptionStatus::TRIAL);
+        $start = $periodStart ?? ($paid && !$wasPaid ? $now : null);
+        $this->changeSubscription($target, $status, $ends, $this->switched($stripe, $this->stripeAccountId, 'stripe'), $this->switched($spi, $this->spiMerchantId, 'spi'), $this->paypalMerchantId, $now, $overrides, $start);
+    }
+
+    /** Announces the subscription again, as it is: a consumer that started late (or lost its data) catches up. */
+    public function republishSubscription(\DateTimeImmutable $now): void
+    {
+        ++$this->subscriptionVersion;
+        $this->recordSubscription($now);
+    }
+
+    /** @param ?array{bool, ?string} $switch */
+    private function switched(?array $switch, ?string $current, string $field): ?string
+    {
+        if ($switch === null) {
+            return $current;
+        }
+        [$enabled, $account] = $switch;
+        if (!$enabled) {
+            return null;
+        }
+        $account = $account === null || trim($account) === '' ? $current : $account;
+        if ($account === null) {
+            throw new InvalidValue("give the {$field} account to switch it on", $field);
+        }
+
+        return $account;
+    }
+
+    /**
      * A paid period: extends the running one (or starts today when it ended) and reopens a shop blocked for non-payment. A
      * suspension for another reason stays until an administrator lifts it.
      */

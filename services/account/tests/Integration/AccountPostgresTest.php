@@ -15,9 +15,11 @@ use Gnango\Account\Application\Invitations;
 use Gnango\Account\Application\InviteMember;
 use Gnango\Account\Application\MyShops;
 use Gnango\Account\Application\PayoutAccounts;
+use Gnango\Account\Application\PlatformShops;
 use Gnango\Account\Application\UpdateShop;
 use Gnango\Account\Domain\ProfilePatch;
 use Gnango\Account\Infrastructure\Connect\FakeConnect;
+use Gnango\Account\Infrastructure\Connect\NoProvisioner;
 use Gnango\Account\Infrastructure\DbalIntegrationRepository;
 use Gnango\Account\Infrastructure\DbalInvitationRepository;
 use Gnango\Account\Infrastructure\DbalPlanCatalogue;
@@ -479,5 +481,27 @@ final class AccountPostgresTest extends TestCase
         self::assertNull($integrations->credentials(\Gnango\Account\Domain\Provider::STRIPE), 'a disabled integration gives nothing');
         self::assertSame(2, (int) $this->connection->fetchOne("SELECT version FROM platform_integrations WHERE provider = 'stripe'"));
         self::assertCount(5, $integrations->list($admin));
+    }
+
+    public function testAnAdministratorOpensAShopForAnOwnerSeesEveryShopAndRepublishesThem(): void
+    {
+        $platform = new PlatformShops($this->shops, new DbalInvitationRepository($this->connection), new DbalPlanCatalogue($this->connection), $this->bus(), $this->clock, $this->uow, new RecordingMailer(), new NoProvisioner());
+        $admin = $this->admin();
+
+        [$overview, $invitation] = $platform->createForOwner($admin, 'Boutique Awa', 'SN', 'awa@example.com');
+        $platform->createForOwner($admin, 'Atelier Fatou', 'FR', 'fatou@example.com');
+        self::assertSame(['business', 'active', 'awa@example.com'], [$overview->shop->plan()->value, $overview->shop->status()->value, $overview->pending[0]->email]);
+
+        $all = $platform->list($admin);
+        self::assertSame(['Boutique Awa', 'Atelier Fatou'], array_map(static fn ($o): string => $o->shop->name(), $all), 'every shop, across tenants');
+        self::assertSame(['Atelier Fatou'], array_map(static fn ($o): string => $o->shop->name(), $platform->list($admin, 'FATOU@')));
+        self::assertSame($invitation->token, $platform->get($admin, $overview->shop->id)->pending[0]->token, 'the pending invitation is stored');
+
+        $changed = $platform->changeSubscription($admin, $overview->shop->id, $overview->shop->subscriptionVersion(), \Gnango\Account\Domain\Plan::STANDARD, null, null, null, ['analytics' => true], [true, 'MERCH-SN-0042'], null);
+        self::assertSame(['standard', 'MERCH-SN-0042', ['analytics' => true]], [$changed->shop->plan()->value, $changed->shop->spiMerchantId(), $changed->shop->overrides()]);
+
+        $before = (int) $this->connection->fetchOne('SELECT count(*) FROM outbox');
+        self::assertSame(2, $platform->republishAll($admin));
+        self::assertSame($before + 4, (int) $this->connection->fetchOne('SELECT count(*) FROM outbox'), 'a profile and a subscription announcement per shop');
     }
 }

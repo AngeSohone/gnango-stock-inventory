@@ -13,6 +13,8 @@ use Gnango\Account\Application\PayoutAccounts;
 use Gnango\Account\Application\PayPalOnboarding;
 use Gnango\Account\Application\PlanCatalogue;
 use Gnango\Account\Application\PlanPaymentGateway;
+use Gnango\Account\Application\PlatformShops;
+use Gnango\Account\Application\Portfolio;
 use Gnango\Account\Application\SecretBox;
 use Gnango\Account\Application\ShopRepository;
 use Gnango\Account\Application\StripeOnboarding;
@@ -38,6 +40,7 @@ use Gnango\Account\Infrastructure\NoPlanGateway;
 use Gnango\Account\Infrastructure\SandboxPlanGateway;
 use Gnango\Account\Infrastructure\SecretBoxFactory;
 use Gnango\Account\Interfaces\Api\MeController;
+use Gnango\Account\Interfaces\Api\PortfolioController;
 use Gnango\Account\Interfaces\Api\ProfileController;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 use Symfony\Component\HttpClient\HttpClient;
@@ -83,6 +86,15 @@ return static function (ContainerConfigurator $container): void {
     $container->parameters()->set('env(KEYCLOAK_ADMIN_CLIENT_ID)', 'gnango-account');
     $services->alias(IntegrationRepository::class, $test ? InMemoryIntegrationRepository::class : DbalIntegrationRepository::class);
     $services->set(SecretBox::class)->factory([SecretBoxFactory::class, 'create'])->args(['%env(INTEGRATIONS_ENCRYPTION_KEYS)%', $container->env()]);
+    // platform administration: shops opened for owners (invitation e-mail), private portfolio links
+    $container->parameters()->set('env(PORTFOLIO_LINK_SECRET)', $container->env() === 'prod' ? '' : 'dev-only-portfolio-link-secret-do-not-use-in-prod');
+    $container->parameters()->set('env(PORTFOLIO_NAME)', 'Ange SOHONE');
+    $container->parameters()->set('env(PORTFOLIO_EMAIL)', 'me@gnango.com');
+    $container->parameters()->set('env(PORTFOLIO_CALENDLY_URL)', '');
+    $container->parameters()->set('env(PORTFOLIO_CONTENT_FILE)', '');
+    $services->set(PlatformShops::class)->arg('$webAppUrl', '%env(WEB_APP_URL)%')->arg('$ttlDays', '%env(int:INVITATION_TTL_DAYS)%');
+    $services->set(Portfolio::class)->arg('$secret', '%env(PORTFOLIO_LINK_SECRET)%')->arg('$webAppUrl', '%env(WEB_APP_URL)%');
+    $services->set(PortfolioController::class)->arg('$name', '%env(PORTFOLIO_NAME)%')->arg('$email', '%env(PORTFOLIO_EMAIL)%')->arg('$calendlyUrl', '%env(PORTFOLIO_CALENDLY_URL)%')->arg('$contentFile', '%env(PORTFOLIO_CONTENT_FILE)%');
     $services->set(PayoutAccounts::class)->arg('$webAppUrl', '%env(WEB_APP_URL)%');
     if ($test) {
         // tests drive these from memory
