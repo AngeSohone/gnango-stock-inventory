@@ -6,8 +6,8 @@ namespace Gnango\Sales\Application;
 
 interface VariantRefRepository
 {
-    public function save(string $shopId, string $variantId, string $productId, string $sku, string $label, int $priceAmount, string $priceCurrency): void;
+    public function save(string $shopId, string $variantId, string $productId, string $productName, string $sku, string $label, int $priceAmount, string $priceCurrency): void;
 
-    /** @return array{sku: string, label: string, price_amount: int, price_currency: string}|null */
+    /** @return array{product_id: string, product_name: string, sku: string, label: string, price_amount: int, price_currency: string}|null */
     public function find(string $shopId, string $variantId): ?array;
 }

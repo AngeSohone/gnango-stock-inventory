@@ -26,7 +26,7 @@ final readonly class LineBuilder
         $lines = [];
         foreach ($items as $item) {
             $ref = $this->variants->find($shop->shopId, $item['variant_id']) ?? throw new NotFound('variant '.$item['variant_id'].' not found');
-            $lines[] = new OrderLine($item['variant_id'], $ref['sku'], $ref['label'], $item['quantity'], Money::of($ref['price_amount'], $ref['price_currency']), $shop->taxBp);
+            $lines[] = new OrderLine($item['variant_id'], $ref['sku'], $ref['label'], $item['quantity'], Money::of($ref['price_amount'], $ref['price_currency']), $shop->taxBp, $ref['product_id']);
         }
 
         return $lines;

@@ -31,6 +31,7 @@ final class Order extends AggregateRoot
         public readonly Currency $currency,
         public readonly \DateTimeImmutable $createdAt,
         public readonly ?string $createdBy,
+        public readonly ?string $customerId,
         public readonly ?string $note,
         public readonly ?DeliveryAddress $delivery,
         public readonly ?Money $deliveryFee,
@@ -65,6 +66,7 @@ final class Order extends AggregateRoot
         ?Money $deliveryFee = null,
         DeliveryOption $deliveryOption = DeliveryOption::STANDARD,
         int $deliveryTaxBp = 0,
+        ?string $customerId = null,
     ): self {
         if ($lines === [] || count($lines) > self::MAX_LINES) {
             throw new InvalidValue('an order has 1 to '.self::MAX_LINES.' lines', 'lines');
@@ -87,7 +89,7 @@ final class Order extends AggregateRoot
         $note = $note === null ? null : mb_substr(trim($note), 0, 500);
         $order = new self(
             Ids::new(), $shopId, $number, rtrim(strtr(base64_encode(random_bytes(18)), '+/', '-_'), '='), $channel, $buyer, $lines, $currency, $now,
-            $createdBy, $note === '' ? null : $note, $delivery, $deliveryFee, $deliveryOption, $deliveryTaxBp,
+            $createdBy, $customerId, $note === '' ? null : $note, $delivery, $deliveryFee, $deliveryOption, $deliveryTaxBp,
             OrderStatus::CREATED, null, null, null, null, null, null, null, null, null, 1,
         );
         $total = $order->total();
@@ -112,6 +114,7 @@ final class Order extends AggregateRoot
         Currency $currency,
         \DateTimeImmutable $createdAt,
         ?string $createdBy,
+        ?string $customerId,
         ?string $note,
         ?DeliveryAddress $delivery,
         ?Money $deliveryFee,
@@ -130,7 +133,7 @@ final class Order extends AggregateRoot
         int $version,
     ): self {
         return new self(
-            $id, $shopId, $number, $token, $channel, $buyer, $lines, $currency, $createdAt, $createdBy, $note, $delivery, $deliveryFee,
+            $id, $shopId, $number, $token, $channel, $buyer, $lines, $currency, $createdAt, $createdBy, $customerId, $note, $delivery, $deliveryFee,
             $deliveryOption, $deliveryTaxBp, $status, $method, $receiptNumber, $paidAt, $carrier, $trackingCode, $trackingUrl,
             $shippedAt, $refundedAt, $refundReason, $version,
         );
@@ -324,6 +327,7 @@ final class Order extends AggregateRoot
             'token' => $this->token,
             'status' => $this->status->value,
             'channel' => $this->channel->value,
+            'customer_id' => $this->customerId,
             'buyer' => $this->buyer->toArray(),
             'lines' => array_map(static fn (OrderLine $l): array => $l->toArray(), $this->lines),
             'subtotal' => $this->subtotal()->toArray(),

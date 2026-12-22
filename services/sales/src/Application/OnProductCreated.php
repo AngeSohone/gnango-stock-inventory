@@ -28,7 +28,7 @@ final readonly class OnProductCreated
                 throw new InvalidValue('a variant needs an id, a sku and a price');
             }
             $label = $data['name'].(is_string($variant['name'] ?? null) && $variant['name'] !== '' ? ' - '.$variant['name'] : '');
-            $this->variants->save($data['shop_id'], $variant['id'], $data['product_id'], $variant['sku'], mb_substr($label, 0, 250), $price['amount'], $price['currency']);
+            $this->variants->save($data['shop_id'], $variant['id'], $data['product_id'], mb_substr($data['name'], 0, 200), $variant['sku'], mb_substr($label, 0, 250), $price['amount'], $price['currency']);
         }
     }
 }

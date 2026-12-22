@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Gnango\Sales\Application;
 
-use Gnango\Kernel\Clock\Clock;
 use Gnango\Kernel\Error\NotFound;
 use Gnango\Kernel\Event\EventBus;
 use Gnango\Kernel\Persistence\UnitOfWork;
@@ -22,9 +21,8 @@ final readonly class ManualPayment
     public function __construct(
         private OrderRepository $orders,
         private ProfileRepository $profiles,
-        private Numbers $numbers,
+        private Settlement $settlement,
         private EventBus $events,
-        private Clock $clock,
         private UnitOfWork $unitOfWork,
     ) {
     }
@@ -61,8 +59,7 @@ final readonly class ManualPayment
             if ($method === null || !$method->manual()) {
                 throw new InvalidOrderState('the customer has not chosen PayPal or a bank transfer for this order');
             }
-            $now = $this->clock->now();
-            $order->markPaid($method, $this->numbers->receipt($shop, $now), $now);
+            ($this->settlement)($order, $method);
             $this->orders->update($order);
             $this->events->publish($order->pullEvents());
 

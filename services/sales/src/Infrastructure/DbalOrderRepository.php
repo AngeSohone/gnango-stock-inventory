@@ -25,7 +25,7 @@ use Gnango\Sales\Domain\PaymentMethod;
  */
 final readonly class DbalOrderRepository implements OrderRepository
 {
-    private const COLUMNS = 'id, shop_id, number, token, channel, buyer_name, buyer_phone, buyer_email, buyer_handle, currency, created_at, created_by, note, delivery, delivery_fee,
+    private const COLUMNS = 'id, shop_id, number, token, channel, buyer_name, buyer_phone, buyer_email, buyer_handle, currency, created_at, created_by, customer_id, note, delivery, delivery_fee,
         delivery_option, delivery_tax_bp, status, payment_method, receipt_number, paid_at, carrier, tracking_code, tracking_url, shipped_at, refunded_at, refund_reason, version';
 
     public function __construct(private Connection $connection)
@@ -57,6 +57,7 @@ final readonly class DbalOrderRepository implements OrderRepository
                 'payment_method' => $order->method()?->value,
                 'receipt_number' => $order->receiptNumber(),
                 'created_by' => $order->createdBy,
+                'customer_id' => $order->customerId,
                 'created_at' => $order->createdAt->format('Y-m-d H:i:sP'),
                 'paid_at' => $order->paidAt()?->format('Y-m-d H:i:sP'),
                 'version' => $order->version(),
@@ -70,6 +71,7 @@ final readonly class DbalOrderRepository implements OrderRepository
                 'position' => $position,
                 'shop_id' => $order->shopId,
                 'variant_id' => $line->variantId,
+                'product_id' => $line->productId,
                 'sku' => $line->sku,
                 'label' => $line->label,
                 'quantity' => $line->quantity,
@@ -119,7 +121,7 @@ final readonly class DbalOrderRepository implements OrderRepository
         return $row === false ? null : $this->order($row, $this->lines([(string) $row['id']])[(string) $row['id']] ?? []);
     }
 
-    public function list(string $shopId, ?OrderStatus $status, ?Channel $channel, int $limit): array
+    public function list(string $shopId, ?OrderStatus $status, ?Channel $channel, ?string $customerId, int $limit): array
     {
         $where = 'shop_id = ?';
         $params = [$shopId];
@@ -130,6 +132,10 @@ final readonly class DbalOrderRepository implements OrderRepository
         if ($channel !== null) {
             $where .= ' AND channel = ?';
             $params[] = $channel->value;
+        }
+        if ($customerId !== null) {
+            $where .= ' AND customer_id = ?';
+            $params[] = $customerId;
         }
         $rows = $this->connection->fetchAllAssociative('SELECT '.self::COLUMNS.' FROM orders WHERE '.$where.' ORDER BY id DESC LIMIT '.$limit, $params);
         $lines = $this->lines(array_map(static fn (array $r): string => (string) $r['id'], $rows));
@@ -148,14 +154,14 @@ final readonly class DbalOrderRepository implements OrderRepository
             return [];
         }
         $rows = $this->connection->fetchAllAssociative(
-            'SELECT l.order_id, l.variant_id, l.sku, l.label, l.quantity, l.unit_amount, l.tax_bp, o.currency
+            'SELECT l.order_id, l.variant_id, l.product_id, l.sku, l.label, l.quantity, l.unit_amount, l.tax_bp, o.currency
              FROM order_lines l JOIN orders o ON o.id = l.order_id
              WHERE l.order_id IN ('.implode(',', array_fill(0, count($orderIds), '?')).') ORDER BY l.order_id, l.position',
             $orderIds,
         );
         $byOrder = [];
         foreach ($rows as $r) {
-            $byOrder[(string) $r['order_id']][] = new OrderLine((string) $r['variant_id'], (string) $r['sku'], (string) $r['label'], (int) $r['quantity'], Money::of((int) $r['unit_amount'], trim((string) $r['currency'])), (int) $r['tax_bp']);
+            $byOrder[(string) $r['order_id']][] = new OrderLine((string) $r['variant_id'], (string) $r['sku'], (string) $r['label'], (int) $r['quantity'], Money::of((int) $r['unit_amount'], trim((string) $r['currency'])), (int) $r['tax_bp'], $r['product_id'] === null ? null : (string) $r['product_id']);
         }
 
         return $byOrder;
@@ -184,6 +190,7 @@ final readonly class DbalOrderRepository implements OrderRepository
             $currency,
             new \DateTimeImmutable((string) $row['created_at']),
             $text($row['created_by']),
+            $text($row['customer_id']),
             $text($row['note']),
             $delivery === null ? null : new DeliveryAddress($delivery['line'], $delivery['city'], $delivery['country'], $delivery['landmark']),
             $row['delivery_fee'] === null ? null : new Money((int) $row['delivery_fee'], $currency),

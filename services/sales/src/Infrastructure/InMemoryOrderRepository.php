@@ -42,11 +42,12 @@ final class InMemoryOrderRepository implements OrderRepository
         return null;
     }
 
-    public function list(string $shopId, ?OrderStatus $status, ?Channel $channel, int $limit): array
+    public function list(string $shopId, ?OrderStatus $status, ?Channel $channel, ?string $customerId, int $limit): array
     {
         $mine = array_values(array_filter($this->orders, static fn (Order $o): bool => $o->shopId === $shopId
             && ($status === null || $o->status() === $status)
-            && ($channel === null || $o->channel === $channel)));
+            && ($channel === null || $o->channel === $channel)
+            && ($customerId === null || $o->customerId === $customerId)));
         usort($mine, static fn (Order $a, Order $b): int => $b->id <=> $a->id);
 
         return array_slice($mine, 0, $limit);

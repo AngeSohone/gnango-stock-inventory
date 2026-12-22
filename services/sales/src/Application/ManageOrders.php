@@ -22,13 +22,13 @@ final readonly class ManageOrders
     }
 
     /** @return list<Order> */
-    public function list(Actor $actor, ?OrderStatus $status = null, ?Channel $channel = null, int $limit = 50): array
+    public function list(Actor $actor, ?OrderStatus $status = null, ?Channel $channel = null, ?string $customerId = null, int $limit = 50): array
     {
         $actor->require(Permission::SALES_READ);
         $shop = $actor->shop();
         $limit = max(1, min($limit, 200));
 
-        return $this->unitOfWork->transactional($shop, fn (): array => $this->orders->list($shop, $status, $channel, $limit));
+        return $this->unitOfWork->transactional($shop, fn (): array => $this->orders->list($shop, $status, $channel, $customerId, $limit));
     }
 
     public function get(Actor $actor, string $id): Order

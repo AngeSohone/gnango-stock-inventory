@@ -22,5 +22,5 @@ interface OrderRepository
     public function byToken(string $token, bool $lock = false): ?Order;
 
     /** @return list<Order> newest first */
-    public function list(string $shopId, ?OrderStatus $status, ?Channel $channel, int $limit): array;
+    public function list(string $shopId, ?OrderStatus $status, ?Channel $channel, ?string $customerId, int $limit): array;
 }

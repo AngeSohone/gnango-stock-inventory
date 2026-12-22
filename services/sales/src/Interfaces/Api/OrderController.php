@@ -55,10 +55,12 @@ final readonly class OrderController
     {
         $status = $request->query->getString('status');
         $channel = $request->query->getString('channel');
+        $customerId = $request->query->getString('customer_id');
         $orders = $this->manage->list(
             $this->actors->resolve($request),
             $status === '' ? null : (OrderStatus::tryFrom($status) ?? throw new InvalidValue('status must be created, paid, shipped or refunded', 'status')),
             $channel === '' ? null : Channel::parse($channel),
+            $customerId === '' ? null : $this->id($customerId),
             $request->query->getInt('limit', 50),
         );
 

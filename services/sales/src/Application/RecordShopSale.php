@@ -24,6 +24,8 @@ final readonly class RecordShopSale
         private ProfileRepository $profiles,
         private LineBuilder $lines,
         private Numbers $numbers,
+        private Customers $customers,
+        private Settlement $settlement,
         private EventBus $events,
         private Clock $clock,
         private UnitOfWork $unitOfWork,
@@ -41,9 +43,9 @@ final readonly class RecordShopSale
 
         return $this->unitOfWork->transactional($shop, function () use ($actor, $shop, $channel, $buyer, $items, $method, $note): Order {
             $profile = $this->profiles->get($shop) ?? throw new NotFound('this shop is not known to sales yet');
-            $now = $this->clock->now();
-            $order = Order::create($shop, $this->numbers->order($shop), $channel, $buyer, $this->lines->build($profile, $items), $profile->currency, $now, $actor->userId, $note);
-            $order->markPaid($method, $this->numbers->receipt($shop, $now), $now);
+            $customer = $this->customers->forBuyer($shop, $buyer, $channel);
+            $order = Order::create($shop, $this->numbers->order($shop), $channel, $buyer, $this->lines->build($profile, $items), $profile->currency, $this->clock->now(), $actor->userId, $note, customerId: $customer->id);
+            ($this->settlement)($order, $method);
             $this->orders->add($order);
             $this->events->publish($order->pullEvents());
 

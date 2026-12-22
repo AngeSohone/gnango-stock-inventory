@@ -19,10 +19,7 @@ final readonly class Buyer
         if ($name === '' || mb_strlen($name) > 120) {
             throw new InvalidValue('the buyer name has 1 to 120 characters', 'buyer.name');
         }
-        $phone = (string) preg_replace('/[\s.\-()]/', '', $phone);
-        if (preg_match('/^\+?[0-9]{6,20}$/', $phone) !== 1) {
-            throw new InvalidValue('the phone number has 6 to 20 digits (with + for an international number)', 'buyer.phone');
-        }
+        $phone = Phone::e164($phone, 'buyer.phone');
         $email = $email === null ? null : strtolower(trim($email));
         if ($email === '') {
             $email = null;

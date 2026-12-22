@@ -66,7 +66,7 @@ final class SalesApiTest extends ApiTestCase
         $this->know();
         [$status, $order] = $this->call('POST', '/api/v1/orders', $this->sale('mobile_money', 'instagram'), $this->as('vendor', self::SHOP));
         self::assertSame([201, 'paid', 'C-000001', date('Y').'-000001', 30500], [$status, $order['status'], $order['number'], $order['receipt_number'], $order['total']['amount']]);
-        self::assertSame('sales.order.paid.v1', $this->events()->published()[1]->type());
+        self::assertSame(['sales.customer.changed.v1', 'sales.order.created.v1', 'sales.order.paid.v1'], array_map(static fn ($e): string => $e->type(), $this->events()->published()));
 
         [, $second] = $this->call('POST', '/api/v1/orders', $this->sale(), $this->as('owner', self::SHOP));
         self::assertSame('C-000002', $second['number']);
@@ -92,7 +92,7 @@ final class SalesApiTest extends ApiTestCase
         $order = $this->checkout();
         self::assertSame(['created', 16000, 1000, 'moussa@example.com'], [$order['status'], $order['total']['amount'], $order['delivery_fee']['amount'], $order['buyer']['email']]);
         self::assertSame((int) round(15000 * 18 / 118) + (int) round(1000 * 18 / 118), $order['tax']['amount']);
-        self::assertSame('sales.order.created.v1', $this->events()->published()[0]->type());
+        self::assertSame('sales.order.created.v1', $this->events()->published()[1]->type());
     }
 
     public function testTheCustomerPaysByPayPalAndTheOwnerConfirms(): void
@@ -173,5 +173,93 @@ final class SalesApiTest extends ApiTestCase
         self::assertSame(404, $status);
         [$status] = $this->call('GET', '/api/v1/orders', null, $this->as('admin'));
         self::assertSame(403, $status);
+    }
+
+    public function testOrdersFeedTheCustomerBookByPhoneNumber(): void
+    {
+        $this->know();
+        $this->call('POST', '/api/v1/orders', $this->sale('cash', 'instagram') + ['note' => 'x'], $this->as('vendor', self::SHOP));
+        $body = $this->sale('cash', 'instagram');
+        $body['buyer'] = ['name' => 'Awa', 'phone' => '+221 77 000 00 00', 'handle' => '@awa.d'];
+        $this->call('POST', '/api/v1/orders', $body, $this->as('vendor', self::SHOP));
+        $this->checkout();
+
+        [$status, $list] = $this->call('GET', '/api/v1/customers', null, $this->as('vendor', self::SHOP));
+        self::assertSame([200, 2], [$status, count($list['items'])]);
+        [, $found] = $this->call('GET', '/api/v1/customers?q=awa', null, $this->as('owner', self::SHOP));
+        self::assertCount(1, $found['items']);
+        $awa = $found['items'][0];
+        self::assertSame(['+221770000000', 2, 61000, 'awa.d'], [$awa['phone'], $awa['orders_count'], $awa['total_spent']['amount'], $awa['socials']['instagram']]);
+
+        // the order of an unpaid checkout is linked but not counted yet
+        [, $orders] = $this->call('GET', '/api/v1/orders?customer_id='.$awa['id'], null, $this->as('owner', self::SHOP));
+        self::assertCount(2, $orders['items']);
+        [, $moussa] = $this->call('GET', '/api/v1/customers?q=moussa', null, $this->as('owner', self::SHOP));
+        self::assertSame([0, 'moussa@example.com'], [$moussa['items'][0]['orders_count'], $moussa['items'][0]['email']]);
+    }
+
+    public function testAnOwnerManagesCustomersWithAVersionCheckAndWhatsAppConsent(): void
+    {
+        $this->know();
+        $owner = $this->as('owner', self::SHOP);
+        [$status, $c] = $this->call('POST', '/api/v1/customers', ['phone' => '+221 78 111 11 11', 'name' => 'Fatou', 'socials' => ['whatsapp' => '@78111']], $owner);
+        self::assertSame([201, '+221781111111', 1], [$status, $c['phone'], $c['version']]);
+        [$status, $dup] = $this->call('POST', '/api/v1/customers', ['phone' => '+221781111111', 'name' => 'Other'], $owner);
+        self::assertSame([409, 'PHONE_TAKEN'], [$status, $dup['code']]);
+        [$status] = $this->call('POST', '/api/v1/customers', ['phone' => '781111111', 'name' => 'Other'], $owner);
+        self::assertSame(422, $status);
+
+        [$status, $updated] = $this->call('PUT', '/api/v1/customers/'.$c['id'], ['name' => 'Fatou S.', 'version' => 1, 'notes' => 'VIP'], $owner);
+        self::assertSame([200, 'Fatou S.', 2], [$status, $updated['name'], $updated['version']]);
+        [$status, $stale] = $this->call('PUT', '/api/v1/customers/'.$c['id'], ['name' => 'Again', 'version' => 1], $owner);
+        self::assertSame([409, 'VERSION_CONFLICT'], [$status, $stale['code']]);
+
+        [, $granted] = $this->call('PUT', '/api/v1/customers/'.$c['id'].'/whatsapp-consent', ['granted' => true], $owner);
+        self::assertSame(['granted', 'shop'], [$granted['whatsapp_consent']['state'], $granted['whatsapp_consent']['source']]);
+        [, $stopped] = $this->call('PUT', '/api/v1/customers/'.$c['id'].'/whatsapp-consent', ['granted' => false], $owner);
+        self::assertSame('withdrawn', $stopped['whatsapp_consent']['state']);
+        [$status, $refused] = $this->call('PUT', '/api/v1/customers/'.$c['id'].'/whatsapp-consent', ['granted' => true], $owner);
+        self::assertSame([409, 'CONSENT_REFUSED'], [$status, $refused['code']]);
+
+        // another shop never sees it
+        [$status] = $this->call('GET', '/api/v1/customers/'.$c['id'], null, $this->as('owner', self::OTHER));
+        self::assertSame(404, $status);
+    }
+
+    public function testACustomerReviewsWhatTheyPaidForAndTheOwnerCanHideIt(): void
+    {
+        $this->know();
+        [, $paid] = $this->call('POST', '/api/v1/orders', $this->sale(), $this->as('vendor', self::SHOP));
+        $order = $this->checkout();
+        $product = '0192e3a0-0000-7000-8000-0000000000d1';
+        $link = '/api/v1/public/orders/';
+
+        // an unpaid order cannot be reviewed
+        [$status] = $this->call('PUT', $link.$order['token'].'/reviews', ['product_id' => $product, 'rating' => 5]);
+        self::assertSame(409, $status);
+
+        [$status, $review] = $this->call('PUT', $link.$paid['token'].'/reviews', ['product_id' => $product, 'rating' => 4, 'comment' => 'Beau tissu']);
+        self::assertSame([200, 'Awa D.', 4], [$status, $review['author'], $review['rating']]);
+        [, $again] = $this->call('PUT', $link.$paid['token'].'/reviews', ['product_id' => $product, 'rating' => 5]);
+        self::assertSame($review['id'], $again['id'], 'one review per order and product: it is rewritten');
+        $this->call('PUT', $link.$paid['token'].'/reviews', ['rating' => 3, 'comment' => 'Livraison rapide']);
+        [$status] = $this->call('PUT', $link.$paid['token'].'/reviews', ['product_id' => '0192e3a0-0000-7000-8000-0000000000ee', 'rating' => 3]);
+        self::assertSame(404, $status);
+        [$status] = $this->call('PUT', $link.$paid['token'].'/reviews', ['product_id' => $product, 'rating' => 9]);
+        self::assertSame(422, $status);
+
+        [, $mine] = $this->call('GET', $link.$paid['token'].'/reviews');
+        self::assertCount(2, $mine['items']);
+        [, $public] = $this->call('GET', '/api/v1/public/shops/'.self::SHOP.'/products/'.$product.'/reviews');
+        self::assertSame([1, 5.0], [$public['count'], (float) $public['average']]);
+
+        [$status] = $this->call('PATCH', '/api/v1/reviews/'.$review['id'], ['hidden' => true], $this->as('vendor', self::SHOP));
+        self::assertSame(403, $status);
+        [$status, $hidden] = $this->call('PATCH', '/api/v1/reviews/'.$review['id'], ['hidden' => true], $this->as('owner', self::SHOP));
+        self::assertSame([200, true], [$status, $hidden['hidden']]);
+        [, $public] = $this->call('GET', '/api/v1/public/shops/'.self::SHOP.'/products/'.$product.'/reviews');
+        self::assertSame([0, null, []], [$public['count'], $public['average'], $public['items']]);
+        [, $staff] = $this->call('GET', '/api/v1/reviews?product_id='.$product, null, $this->as('vendor', self::SHOP));
+        self::assertCount(1, $staff['items']);
     }
 }

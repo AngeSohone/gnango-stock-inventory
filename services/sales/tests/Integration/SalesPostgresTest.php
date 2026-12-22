@@ -6,6 +6,7 @@ namespace Gnango\Sales\Tests\Integration;
 
 use Doctrine\DBAL\Connection;
 use Gnango\Kernel\Clock\FixedClock;
+use Gnango\Kernel\Error\AlreadyExists;
 use Gnango\Kernel\Error\NotFound;
 use Gnango\Kernel\Persistence\ConnectionFactory;
 use Gnango\Kernel\Persistence\DbalUnitOfWork;
@@ -14,6 +15,7 @@ use Gnango\Kernel\Security\Actor;
 use Gnango\Kernel\Security\Role;
 use Gnango\Kernel\Tests\TestDatabases;
 use Gnango\Sales\Application\Checkout;
+use Gnango\Sales\Application\Customers;
 use Gnango\Sales\Application\LineBuilder;
 use Gnango\Sales\Application\ManageOrders;
 use Gnango\Sales\Application\ManualPayment;
@@ -21,7 +23,9 @@ use Gnango\Sales\Application\Numbers;
 use Gnango\Sales\Application\OnProductCreated;
 use Gnango\Sales\Application\OnShopCreated;
 use Gnango\Sales\Application\RecordShopSale;
+use Gnango\Sales\Application\Reviews;
 use Gnango\Sales\Application\Settings;
+use Gnango\Sales\Application\Settlement;
 use Gnango\Sales\Domain\Buyer;
 use Gnango\Sales\Domain\Channel;
 use Gnango\Sales\Domain\DeliveryAddress;
@@ -29,8 +33,10 @@ use Gnango\Sales\Domain\DeliveryOption;
 use Gnango\Sales\Domain\InvalidOrderState;
 use Gnango\Sales\Domain\OrderStatus;
 use Gnango\Sales\Domain\PaymentMethod;
+use Gnango\Sales\Infrastructure\DbalCustomerRepository;
 use Gnango\Sales\Infrastructure\DbalOrderRepository;
 use Gnango\Sales\Infrastructure\DbalProfileRepository;
+use Gnango\Sales\Infrastructure\DbalReviewRepository;
 use Gnango\Sales\Infrastructure\DbalSequenceRepository;
 use Gnango\Sales\Infrastructure\DbalVariantRefRepository;
 use PHPUnit\Framework\Attributes\Group;
@@ -70,7 +76,7 @@ final class SalesPostgresTest extends TestCase
     protected function setUp(): void
     {
         $this->connection = ConnectionFactory::create(self::$url);
-        $this->connection->executeStatement('TRUNCATE order_lines, orders, variant_refs, shop_profiles, counters, outbox, inbox CASCADE');
+        $this->connection->executeStatement('TRUNCATE reviews, customers, order_lines, orders, variant_refs, shop_profiles, counters, outbox, inbox CASCADE');
         $this->clock = new FixedClock(new \DateTimeImmutable('2026-12-05T10:00:00+00:00'));
         $this->uow = new DbalUnitOfWork($this->connection);
         $this->orders = new DbalOrderRepository($this->connection);
@@ -118,16 +124,26 @@ final class SalesPostgresTest extends TestCase
 
     private function record(string $shop, PaymentMethod $method = PaymentMethod::CASH): string
     {
-        $record = new RecordShopSale($this->orders, $this->profiles, new LineBuilder($this->variants), $this->numbers, $this->events, $this->clock, $this->uow);
+        $record = new RecordShopSale($this->orders, $this->profiles, new LineBuilder($this->variants), $this->numbers, $this->customers(), $this->settlement(), $this->events, $this->clock, $this->uow);
 
         return $record($this->actor($shop, Role::VENDOR), Channel::STORE, Buyer::of('Awa', '+221770000000'), $this->items($shop), $method)->id;
     }
 
     private function checkout(string $shop): string
     {
-        $checkout = new Checkout($this->orders, $this->profiles, new LineBuilder($this->variants), $this->numbers, $this->events, $this->clock, $this->uow);
+        $checkout = new Checkout($this->orders, $this->profiles, new LineBuilder($this->variants), $this->numbers, $this->customers(), $this->events, $this->clock, $this->uow);
 
         return $checkout($shop, Channel::WEB, Buyer::of('Moussa', '+221771111111', 'M@x.io'), $this->items($shop), DeliveryAddress::of('Rue 12', 'Dakar', 'sn', 'blue gate'), DeliveryOption::STANDARD, 'call me')->id;
+    }
+
+    private function customers(): Customers
+    {
+        return new Customers(new DbalCustomerRepository($this->connection), $this->events, $this->clock, $this->uow);
+    }
+
+    private function settlement(): Settlement
+    {
+        return new Settlement($this->numbers, $this->customers(), $this->clock);
     }
 
     private function manage(): ManageOrders
@@ -137,7 +153,7 @@ final class SalesPostgresTest extends TestCase
 
     private function manual(): ManualPayment
     {
-        return new ManualPayment($this->orders, $this->profiles, $this->numbers, $this->events, $this->clock, $this->uow);
+        return new ManualPayment($this->orders, $this->profiles, $this->settlement(), $this->events, $this->uow);
     }
 
     public function testAShopSaleRoundTripsPaidWithItsNumbersAndTheEventsInTheOutbox(): void
@@ -149,7 +165,7 @@ final class SalesPostgresTest extends TestCase
         self::assertSame(['Wax - Bleu', 3], [$order->lines[0]->label, $order->lines[1]->quantity]);
 
         $this->connection->executeStatement("SELECT set_config('app.bypass_rls', 'on', false)");
-        self::assertSame(['sales.order.created.v1', 'sales.order.paid.v1'], $this->connection->fetchFirstColumn('SELECT routing_key FROM outbox ORDER BY created_at, routing_key'));
+        self::assertSame(['sales.customer.changed.v1', 'sales.order.created.v1', 'sales.order.paid.v1'], $this->connection->fetchFirstColumn('SELECT routing_key FROM outbox ORDER BY routing_key'));
     }
 
     public function testNumbersAreGapFreePerShopAndReceiptsPerYear(): void
@@ -163,7 +179,7 @@ final class SalesPostgresTest extends TestCase
         self::assertSame(['C-000001', 'C-000002', '2026-000002'], [$b->number, $last->number, $last->receiptNumber()]);
         $this->clock = new FixedClock(new \DateTimeImmutable('2027-01-02T10:00:00+00:00'));
         $newYear = $this->manage()->get($this->actor(self::SHOP_A), (function (): string {
-            $record = new RecordShopSale($this->orders, $this->profiles, new LineBuilder($this->variants), $this->numbers, $this->events, $this->clock, $this->uow);
+            $record = new RecordShopSale($this->orders, $this->profiles, new LineBuilder($this->variants), $this->numbers, $this->customers(), $this->settlement(), $this->events, $this->clock, $this->uow);
 
             return $record($this->actor(self::SHOP_A, Role::VENDOR), Channel::STORE, Buyer::of('Awa', '+221770000000'), $this->items(), PaymentMethod::CASH)->id;
         })());
@@ -201,7 +217,7 @@ final class SalesPostgresTest extends TestCase
         self::assertSame([OrderStatus::REFUNDED, 'DHL', 'returned', 5], [$order->status(), $order->carrier(), $order->refundReason(), $order->version()]);
         $this->connection->executeStatement("SELECT set_config('app.bypass_rls', 'on', false)");
         self::assertSame(
-            ['sales.order.created.v1', 'sales.order.paid.v1', 'sales.order.refunded.v1', 'sales.order.shipped.v1'],
+            ['sales.customer.changed.v1', 'sales.order.created.v1', 'sales.order.paid.v1', 'sales.order.refunded.v1', 'sales.order.shipped.v1'],
             $this->connection->fetchFirstColumn('SELECT routing_key FROM outbox ORDER BY routing_key'),
         );
     }
@@ -237,7 +253,7 @@ final class SalesPostgresTest extends TestCase
     {
         $this->know(self::SHOP_A);
         try {
-            $record = new RecordShopSale($this->orders, $this->profiles, new LineBuilder($this->variants), $this->numbers, $this->events, $this->clock, $this->uow);
+            $record = new RecordShopSale($this->orders, $this->profiles, new LineBuilder($this->variants), $this->numbers, $this->customers(), $this->settlement(), $this->events, $this->clock, $this->uow);
             $record($this->actor(self::SHOP_A, Role::VENDOR), Channel::STORE, Buyer::of('Awa', '+221770000000'), [['variant_id' => self::V1, 'quantity' => 1], ['variant_id' => '0192e3a0-0000-7000-8000-0000000000ff', 'quantity' => 1]], PaymentMethod::CASH);
             self::fail('expected NotFound');
         } catch (NotFound) {
@@ -254,5 +270,86 @@ final class SalesPostgresTest extends TestCase
         $this->uow->transactional(self::SHOP_A, fn () => (new OnShopCreated($this->profiles))(['data' => ['shop_id' => self::SHOP_A, 'name' => 'Renamed', 'currency' => 'XOF']]));
         $profile = (new Settings($this->profiles, $this->uow))->get($this->actor(self::SHOP_A, Role::VENDOR));
         self::assertSame(['Renamed', 1800, 500, 10000, 2000, 'a@b.co', 'FR7630006000', 'AGRIFRPP'], [$profile->name, $profile->taxBp, $profile->deliveryFee, $profile->freeDeliveryFrom, $profile->expressFee, $profile->paypal, $profile->bank['account'] ?? null, $profile->bank['bic'] ?? null]);
+    }
+
+    private function reviews(): Reviews
+    {
+        return new Reviews(new DbalReviewRepository($this->connection), $this->orders, $this->clock, $this->uow);
+    }
+
+    public function testTheCustomerBookIsFedByOrdersAndCountsOnlyPaidOnes(): void
+    {
+        $this->know(self::SHOP_A);
+        $this->record(self::SHOP_A); // Awa pays 31500 cash
+        $this->record(self::SHOP_A); // and again
+        $unpaid = $this->checkout(self::SHOP_A); // Moussa, not paid yet
+        $customers = $this->customers();
+        $owner = $this->actor(self::SHOP_A);
+        $awa = $customers->list($owner, 'awa')[0];
+        self::assertSame(['+221770000000', 2, 63000], [$awa->phone, $awa->ordersCount, $awa->totalSpent?->amount]);
+        $moussa = $customers->list($owner, '221771')[0];
+        self::assertSame([0, 'm@x.io'], [$moussa->ordersCount, $moussa->email]);
+        self::assertSame($moussa->id, $this->manage()->get($owner, $unpaid)->customerId);
+        self::assertCount(2, $this->manage()->list($owner, null, null, $awa->id));
+
+        $this->expectException(AlreadyExists::class);
+        $customers->create($owner, '+221 77 000 00 00', 'Duplicate', null, [], null);
+    }
+
+    public function testTheSamePhoneNumberIsAnotherCustomerInAnotherShopAndShopsNeverSeeEachOther(): void
+    {
+        $this->know(self::SHOP_A);
+        $this->know(self::SHOP_B);
+        $this->record(self::SHOP_A);
+        $this->record(self::SHOP_B);
+        $a = $this->customers()->list($this->actor(self::SHOP_A), null);
+        $b = $this->customers()->list($this->actor(self::SHOP_B), null);
+        self::assertSame([1, 1], [count($a), count($b)]);
+        self::assertNotSame($a[0]->id, $b[0]->id);
+        self::assertSame(0, (int) $this->connection->fetchOne('SELECT count(*) FROM customers'), 'no scope: nothing visible');
+        $this->expectException(NotFound::class);
+        $this->customers()->get($this->actor(self::SHOP_B), $a[0]->id);
+    }
+
+    public function testAnEmailIsHeldByOneCustomerOfAShop(): void
+    {
+        $this->know(self::SHOP_A);
+        $owner = $this->actor(self::SHOP_A);
+        $this->customers()->create($owner, '+221780000001', 'Fatou', 'f@x.io', [], null);
+        // an order whose buyer gives an email somebody else holds still goes through, without taking it
+        $this->checkout(self::SHOP_A); // Moussa m@x.io
+        $second = $this->customers()->create($owner, '+221780000002', 'Ali', null, [], null);
+        $this->expectException(AlreadyExists::class);
+        $this->customers()->update($owner, $second->id, $second->version, 'Ali', 'F@x.io', [], null);
+    }
+
+    public function testReviewsArePersistedOnePerOrderAndProductAndSummarisedWithoutTheHiddenOnes(): void
+    {
+        $this->know(self::SHOP_A);
+        $id = $this->record(self::SHOP_A);
+        $order = $this->manage()->get($this->actor(self::SHOP_A), $id);
+        $product = $order->lines[0]->productId ?? '';
+        self::assertSame('0192e3a0-0000-7000-8000-0000000000d1', $product);
+
+        $first = $this->reviews()->write($order->token, $product, 4, 'Beau tissu');
+        $again = $this->reviews()->write($order->token, $product, 5, null);
+        self::assertSame([$first->id, 5, null], [$again->id, $again->rating, $again->comment]);
+        $this->reviews()->write($order->token, '', 3, 'Livraison rapide');
+        self::assertCount(2, $this->reviews()->ofOrder($order->token));
+
+        $public = $this->reviews()->publicOf(self::SHOP_A, $product);
+        self::assertSame([1, 5.0], [$public['count'], $public['average']]);
+        $this->reviews()->hide($this->actor(self::SHOP_A), $first->id, true);
+        self::assertSame([0, null, []], array_values(array_map(static fn ($v) => $v, $this->reviews()->publicOf(self::SHOP_A, $product))));
+        self::assertCount(2, $this->reviews()->list($this->actor(self::SHOP_A, Role::VENDOR), null));
+        self::assertSame([], $this->reviews()->list($this->actor(self::SHOP_B), null));
+    }
+
+    public function testAnUnpaidOrderCannotBeReviewed(): void
+    {
+        $this->know(self::SHOP_A);
+        $token = $this->manage()->get($this->actor(self::SHOP_A), $this->checkout(self::SHOP_A))->token;
+        $this->expectException(InvalidOrderState::class);
+        $this->reviews()->write($token, '0192e3a0-0000-7000-8000-0000000000d1', 5, null);
     }
 }

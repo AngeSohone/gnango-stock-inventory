@@ -22,6 +22,7 @@ final readonly class Checkout
         private ProfileRepository $profiles,
         private LineBuilder $lines,
         private Numbers $numbers,
+        private Customers $customers,
         private EventBus $events,
         private Clock $clock,
         private UnitOfWork $unitOfWork,
@@ -36,7 +37,8 @@ final readonly class Checkout
             $lines = $this->lines->build($profile, $items);
             $subtotal = Order::create($shopId, 'tmp', $channel, $buyer, $lines, $profile->currency, $this->clock->now())->subtotal();
             $fee = $delivery === null ? null : $profile->deliveryFeeFor($subtotal, $option);
-            $order = Order::create($shopId, $this->numbers->order($shopId), $channel, $buyer, $lines, $profile->currency, $this->clock->now(), null, $note, $delivery, $fee, $option, $profile->taxBp);
+            $customer = $this->customers->forBuyer($shopId, $buyer, $channel);
+            $order = Order::create($shopId, $this->numbers->order($shopId), $channel, $buyer, $lines, $profile->currency, $this->clock->now(), null, $note, $delivery, $fee, $option, $profile->taxBp, $customer->id);
             $this->orders->add($order);
             $this->events->publish($order->pullEvents());
 

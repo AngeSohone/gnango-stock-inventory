@@ -100,7 +100,9 @@ final class SalesToInventoryTest extends TestCase
         );
         $orders = new DbalOrderRepository($sales);
         $salesEvents = new OutboxEventBus($sales, $clock, 'sales');
-        $order = (new RecordShopSale($orders, $salesProfiles, new LineBuilder($salesVariants), new Numbers(new DbalSequenceRepository($sales)), $salesEvents, $clock, $salesUow))(
+        $numbers = new Numbers(new DbalSequenceRepository($sales));
+        $customers = new \Gnango\Sales\Application\Customers(new \Gnango\Sales\Infrastructure\DbalCustomerRepository($sales), $salesEvents, $clock, $salesUow);
+        $order = (new RecordShopSale($orders, $salesProfiles, new LineBuilder($salesVariants), $numbers, $customers, new \Gnango\Sales\Application\Settlement($numbers, $customers, $clock), $salesEvents, $clock, $salesUow))(
             $seller,
             Channel::STORE,
             Buyer::of('Awa', '+221770000000'),
@@ -108,8 +110,8 @@ final class SalesToInventoryTest extends TestCase
             PaymentMethod::CASH,
         );
 
-        // created + paid are in the outbox; the relay sends both, inventory only subscribed to the paid one
-        self::assertSame(2, (new OutboxRelay($sales, new BrokerPublisher($events)))->runOnce());
+        // customer + created + paid are in the outbox; the relay sends all three, inventory only subscribed to the paid one
+        self::assertSame(3, (new OutboxRelay($sales, new BrokerPublisher($events)))->runOnce());
         self::assertSame(1, $consumer->runOnce());
         self::assertSame(0, $consumer->runOnce(), 'nothing is delivered twice');
         $owner = new Actor('0192e3a0-0000-7000-8000-000000000002', self::SHOP, Role::OWNER);

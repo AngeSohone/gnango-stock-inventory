@@ -9,7 +9,7 @@ use Gnango\Kernel\Money\Money;
 final readonly class OrderLine
 {
     /** @param int $taxBp the VAT included in the price, in basis points (1800 = 18 %), as it was when the order was taken */
-    public function __construct(public string $variantId, public string $sku, public string $label, public int $quantity, public Money $unitPrice, public int $taxBp = 0)
+    public function __construct(public string $variantId, public string $sku, public string $label, public int $quantity, public Money $unitPrice, public int $taxBp = 0, public ?string $productId = null)
     {
     }
 
@@ -40,6 +40,7 @@ final readonly class OrderLine
     {
         return [
             'variant_id' => $this->variantId,
+            'product_id' => $this->productId,
             'sku' => $this->sku,
             'label' => $this->label,
             'quantity' => $this->quantity,

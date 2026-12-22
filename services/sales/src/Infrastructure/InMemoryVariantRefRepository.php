@@ -8,12 +8,12 @@ use Gnango\Sales\Application\VariantRefRepository;
 
 final class InMemoryVariantRefRepository implements VariantRefRepository
 {
-    /** @var array<string, array{shop: string, sku: string, label: string, price_amount: int, price_currency: string}> */
+    /** @var array<string, array{shop: string, product_id: string, product_name: string, sku: string, label: string, price_amount: int, price_currency: string}> */
     private array $refs = [];
 
-    public function save(string $shopId, string $variantId, string $productId, string $sku, string $label, int $priceAmount, string $priceCurrency): void
+    public function save(string $shopId, string $variantId, string $productId, string $productName, string $sku, string $label, int $priceAmount, string $priceCurrency): void
     {
-        $this->refs[$variantId] = ['shop' => $shopId, 'sku' => $sku, 'label' => $label, 'price_amount' => $priceAmount, 'price_currency' => $priceCurrency];
+        $this->refs[$variantId] = ['shop' => $shopId, 'product_id' => $productId, 'product_name' => $productName, 'sku' => $sku, 'label' => $label, 'price_amount' => $priceAmount, 'price_currency' => $priceCurrency];
     }
 
     public function find(string $shopId, string $variantId): ?array
@@ -21,7 +21,7 @@ final class InMemoryVariantRefRepository implements VariantRefRepository
         $ref = $this->refs[$variantId] ?? null;
 
         return $ref !== null && $ref['shop'] === $shopId
-            ? ['sku' => $ref['sku'], 'label' => $ref['label'], 'price_amount' => $ref['price_amount'], 'price_currency' => $ref['price_currency']]
+            ? ['product_id' => $ref['product_id'], 'product_name' => $ref['product_name'], 'sku' => $ref['sku'], 'label' => $ref['label'], 'price_amount' => $ref['price_amount'], 'price_currency' => $ref['price_currency']]
             : null;
     }
 }
