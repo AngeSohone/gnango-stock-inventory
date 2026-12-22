@@ -18,4 +18,7 @@ interface ProfileRepository
 
     /** Writes the selling settings (VAT, delivery, PayPal, bank) of a shop that is known. */
     public function updateSettings(ShopProfile $profile): void;
+
+    /** Writes what account announced: name, currency, selling settings and the version applied. */
+    public function updateFromAccount(ShopProfile $profile): void;
 }

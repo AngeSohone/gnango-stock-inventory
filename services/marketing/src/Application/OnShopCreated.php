@@ -7,8 +7,9 @@ namespace Gnango\Marketing\Application;
 use Gnango\Kernel\Error\InvalidValue;
 use Gnango\Kernel\Messaging\AsEventHandler;
 
-/** account opened a shop: marketing keeps its name and currency. */
+/** account opened a shop, or its owner renamed it or changed its currency: marketing keeps its name and currency. */
 #[AsEventHandler('account.shop.created.v1')]
+#[AsEventHandler('account.shop.updated.v1')]
 final readonly class OnShopCreated
 {
     public function __construct(private ProfileRepository $profiles)
@@ -20,7 +21,7 @@ final readonly class OnShopCreated
     {
         $data = $envelope['data'] ?? null;
         if (!is_array($data) || !is_string($data['shop_id'] ?? null) || !is_string($data['name'] ?? null) || !is_string($data['currency'] ?? null)) {
-            throw new InvalidValue('account.shop.created.v1 without shop_id, name and currency');
+            throw new InvalidValue('an account.shop event without shop_id, name and currency');
         }
         $this->profiles->save($data['shop_id'], $data['name'], $data['currency']);
     }

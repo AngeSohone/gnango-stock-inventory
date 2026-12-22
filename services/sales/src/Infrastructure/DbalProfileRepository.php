@@ -27,7 +27,7 @@ final readonly class DbalProfileRepository implements ProfileRepository
     public function get(string $shopId): ?ShopProfile
     {
         $row = $this->connection->fetchAssociative(
-            'SELECT shop_id, name, currency, tax_bp, delivery_fee, free_delivery_from, express_fee, paypal, bank, stripe_account_id, paypal_merchant_id, spi_merchant_id, features, plan_blocked, subscription_version FROM shop_profiles WHERE shop_id = ?',
+            'SELECT shop_id, name, currency, tax_bp, delivery_fee, free_delivery_from, express_fee, paypal, bank, stripe_account_id, paypal_merchant_id, spi_merchant_id, features, plan_blocked, subscription_version, profile_version FROM shop_profiles WHERE shop_id = ?',
             [$shopId],
         );
         if ($row === false) {
@@ -55,6 +55,7 @@ final readonly class DbalProfileRepository implements ProfileRepository
             $features,
             (bool) $row['plan_blocked'],
             (int) $row['subscription_version'],
+            (int) $row['profile_version'],
         );
     }
 
@@ -71,6 +72,14 @@ final readonly class DbalProfileRepository implements ProfileRepository
         $this->connection->executeStatement(
             'UPDATE shop_profiles SET tax_bp = ?, delivery_fee = ?, free_delivery_from = ?, express_fee = ?, paypal = ?, bank = ?::jsonb WHERE shop_id = ?',
             [$p->taxBp, $p->deliveryFee, $p->freeDeliveryFrom, $p->expressFee, $p->paypal, $p->bank === null ? null : json_encode($p->bank, JSON_THROW_ON_ERROR), $p->shopId],
+        );
+    }
+
+    public function updateFromAccount(ShopProfile $p): void
+    {
+        $this->connection->executeStatement(
+            'UPDATE shop_profiles SET name = ?, currency = ?, tax_bp = ?, delivery_fee = ?, free_delivery_from = ?, express_fee = ?, paypal = ?, bank = ?::jsonb, profile_version = ? WHERE shop_id = ?',
+            [$p->name, $p->currency->value, $p->taxBp, $p->deliveryFee, $p->freeDeliveryFrom, $p->expressFee, $p->paypal, $p->bank === null ? null : json_encode($p->bank, JSON_THROW_ON_ERROR), $p->profileVersion, $p->shopId],
         );
     }
 }

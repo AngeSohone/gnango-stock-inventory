@@ -7,6 +7,7 @@ namespace Gnango\Kernel\Http;
 use Gnango\Kernel\Error\PermissionDenied;
 use Gnango\Kernel\Id\Ids;
 use Gnango\Kernel\Security\Actor;
+use Gnango\Kernel\Security\Identity;
 use Gnango\Kernel\Security\Role;
 use Symfony\Component\HttpFoundation\Request;
 
@@ -30,5 +31,27 @@ final class GatewayActorResolver
         }
 
         return new Actor($user, $shop, $role);
+    }
+
+    /**
+     * The user without a shop (their shops, accepting an invitation): the gateway also forwards the email of the token,
+     * and whether Keycloak verified it, in X-Gnango-User-Email / -Email-Verified / -Name.
+     */
+    public function identity(Request $request): Identity
+    {
+        $user = (string) $request->headers->get('X-Gnango-User-Id', '');
+        if ($user === '' || !Ids::isValid($user)) {
+            throw new PermissionDenied('authentication required');
+        }
+        $email = trim((string) $request->headers->get('X-Gnango-User-Email', ''));
+        $name = trim((string) $request->headers->get('X-Gnango-User-Name', ''));
+
+        return new Identity(
+            $user,
+            $email === '' ? null : mb_strtolower($email),
+            $name === '' ? null : $name,
+            strtolower((string) $request->headers->get('X-Gnango-Email-Verified', '')) === 'true',
+            $request->headers->get('X-Gnango-Role') === Role::ADMIN->value,
+        );
     }
 }

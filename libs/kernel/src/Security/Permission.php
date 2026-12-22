@@ -7,6 +7,11 @@ namespace Gnango\Kernel\Security;
 enum Permission: string
 {
     case SHOPS_MANAGE = 'account.shops.manage';
+    case SHOP_READ = 'account.shop.read';
+    case SHOP_WRITE = 'account.shop.write';
+    case MEMBERS_MANAGE = 'account.members.manage'; // team and invitations: the owner only
+    case PAYOUTS_MANAGE = 'account.payouts.manage'; // where the shop is paid: the owner only
+    case BILLING_MANAGE = 'account.billing.manage'; // the plan and its payments: the owner only
     case CATALOG_READ = 'catalog.read';
     case CATALOG_WRITE = 'catalog.write';
     case STOCK_READ = 'inventory.stock.read';

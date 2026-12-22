@@ -29,6 +29,8 @@ final readonly class ShopProfile
         public ?array $features = null,
         public bool $blocked = false,
         public int $subscriptionVersion = 0,
+        /** version of account.shop.updated.v1 applied last: a late event is ignored */
+        public int $profileVersion = 0,
     ) {
     }
 
@@ -42,19 +44,29 @@ final readonly class ShopProfile
 
     public function withNameAndCurrency(string $name, Currency $currency): self
     {
-        return new self($this->shopId, $name, $currency, $this->taxBp, $this->deliveryFee, $this->freeDeliveryFrom, $this->expressFee, $this->paypal, $this->bank, $this->stripeAccountId, $this->paypalMerchantId, $this->spiMerchantId, $this->features, $this->blocked, $this->subscriptionVersion);
+        return new self($this->shopId, $name, $currency, $this->taxBp, $this->deliveryFee, $this->freeDeliveryFrom, $this->expressFee, $this->paypal, $this->bank, $this->stripeAccountId, $this->paypalMerchantId, $this->spiMerchantId, $this->features, $this->blocked, $this->subscriptionVersion, $this->profileVersion);
     }
 
     /** @param array{holder?: string, account?: string, bic?: string}|null $bank */
     public function withSettings(int $taxBp, int $deliveryFee, ?int $freeDeliveryFrom, ?int $expressFee, ?string $paypal, ?array $bank): self
     {
-        return new self($this->shopId, $this->name, $this->currency, $taxBp, $deliveryFee, $freeDeliveryFrom, $expressFee, $paypal, $bank, $this->stripeAccountId, $this->paypalMerchantId, $this->spiMerchantId, $this->features, $this->blocked, $this->subscriptionVersion);
+        return new self($this->shopId, $this->name, $this->currency, $taxBp, $deliveryFee, $freeDeliveryFrom, $expressFee, $paypal, $bank, $this->stripeAccountId, $this->paypalMerchantId, $this->spiMerchantId, $this->features, $this->blocked, $this->subscriptionVersion, $this->profileVersion);
+    }
+
+    /**
+     * What account announced (the source of truth): name, currency and the selling settings, at a version.
+     *
+     * @param array{holder?: string, account?: string, bic?: string}|null $bank
+     */
+    public function withAccountProfile(string $name, Currency $currency, int $taxBp, int $deliveryFee, ?int $freeDeliveryFrom, ?int $expressFee, ?string $paypal, ?array $bank, int $version): self
+    {
+        return new self($this->shopId, $name, $currency, $taxBp, $deliveryFee, $freeDeliveryFrom, $expressFee, $paypal, $bank, $this->stripeAccountId, $this->paypalMerchantId, $this->spiMerchantId, $this->features, $this->blocked, $this->subscriptionVersion, $version);
     }
 
     /** @param list<string>|null $features */
     public function withBilling(?string $stripeAccountId, ?string $paypalMerchantId, ?string $spiMerchantId, ?array $features, bool $blocked, int $version): self
     {
-        return new self($this->shopId, $this->name, $this->currency, $this->taxBp, $this->deliveryFee, $this->freeDeliveryFrom, $this->expressFee, $this->paypal, $this->bank, $stripeAccountId, $paypalMerchantId, $spiMerchantId, $features, $blocked, $version);
+        return new self($this->shopId, $this->name, $this->currency, $this->taxBp, $this->deliveryFee, $this->freeDeliveryFrom, $this->expressFee, $this->paypal, $this->bank, $stripeAccountId, $paypalMerchantId, $spiMerchantId, $features, $blocked, $version, $this->profileVersion);
     }
 
     /** The delivery fee, computed here and never taken from the client (null: nothing to charge). */

@@ -15,6 +15,9 @@ abstract class ApiTestCase extends TestCase
 {
     protected ServiceKernel $kernel;
 
+    /** @var array<string, string> headers of the last response, lower-cased names */
+    protected array $responseHeaders = [];
+
     abstract protected function createKernel(): ServiceKernel;
 
     protected function setUp(): void
@@ -43,6 +46,10 @@ abstract class ApiTestCase extends TestCase
         $server['CONTENT_TYPE'] = 'application/json';
         $request = Request::create($uri, $method, [], [], [], $server, $body === null ? null : json_encode($body, JSON_THROW_ON_ERROR));
         $response = $this->kernel->handle($request);
+        $this->responseHeaders = [];
+        foreach ($response->headers->allPreserveCase() as $name => $values) {
+            $this->responseHeaders[strtolower((string) $name)] = (string) ($values[0] ?? '');
+        }
         $decoded = json_decode((string) $response->getContent(), true);
 
         return [$response->getStatusCode(), is_array($decoded) ? $decoded : []];

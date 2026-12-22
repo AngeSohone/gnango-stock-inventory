@@ -33,4 +33,9 @@ final class InMemoryProfileRepository implements ProfileRepository
     {
         $this->profiles[$profile->shopId] = $profile;
     }
+
+    public function updateFromAccount(ShopProfile $profile): void
+    {
+        $this->profiles[$profile->shopId] = $profile;
+    }
 }

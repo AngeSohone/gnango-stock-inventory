@@ -24,7 +24,7 @@ final class AccountApiTest extends ApiTestCase
 
     public function testAnAdminOpensAShopAndTheEventIsPublished(): void
     {
-        [$status, $shop] = $this->call('POST', '/api/v1/shops', ['name' => 'Boutique Awa', 'currency' => 'XOF'], $this->as('admin'));
+        [$status, $shop] = $this->call('POST', '/api/v1/shops', ['name' => 'Boutique Awa', 'country' => 'SN'], $this->as('admin'));
         self::assertSame(201, $status);
         self::assertSame('XOF', $shop['currency']);
         self::assertSame('account.shop.created.v1', $this->events()->published()[0]->type());
@@ -35,7 +35,7 @@ final class AccountApiTest extends ApiTestCase
 
     public function testOnlyTheAdminOpensShopsAndAnonymousCallsAreRefused(): void
     {
-        $body = ['name' => 'Boutique Awa', 'currency' => 'XOF'];
+        $body = ['name' => 'Boutique Awa', 'country' => 'SN'];
         [$status, $error] = $this->call('POST', '/api/v1/shops', $body, $this->as('owner', '0192e3a0-0000-7000-8000-0000000000aa'));
         self::assertSame([403, 'PERMISSION_DENIED'], [$status, $error['code']]);
         [$status] = $this->call('POST', '/api/v1/shops', $body);
@@ -44,14 +44,14 @@ final class AccountApiTest extends ApiTestCase
 
     public function testValidationErrorsAreStable(): void
     {
-        [$status, $error] = $this->call('POST', '/api/v1/shops', ['name' => 'A', 'currency' => 'XOF'], $this->as('admin'));
+        [$status, $error] = $this->call('POST', '/api/v1/shops', ['name' => 'A', 'country' => 'SN'], $this->as('admin'));
         self::assertSame([422, 'INVALID_VALUE'], [$status, $error['code']]);
         self::assertSame('name', $error['details']['field']);
     }
 
     public function testAnOwnerSeesOnlyTheirOwnShop(): void
     {
-        [, $shop] = $this->call('POST', '/api/v1/shops', ['name' => 'Boutique Awa', 'currency' => 'XOF'], $this->as('admin'));
+        [, $shop] = $this->call('POST', '/api/v1/shops', ['name' => 'Boutique Awa', 'country' => 'SN'], $this->as('admin'));
         [$status] = $this->call('GET', '/api/v1/shops/'.$shop['id'], null, $this->as('owner', $shop['id']));
         self::assertSame(200, $status);
         [$status, $error] = $this->call('GET', '/api/v1/shops/'.$shop['id'], null, $this->as('owner', '0192e3a0-0000-7000-8000-0000000000bb'));
@@ -60,14 +60,14 @@ final class AccountApiTest extends ApiTestCase
 
     public function testAShopOpensOnTheDemoAndTellsItsSubscription(): void
     {
-        [, $shop] = $this->call('POST', '/api/v1/shops', ['name' => 'Boutique Awa', 'currency' => 'XOF'], $this->as('admin'));
+        [, $shop] = $this->call('POST', '/api/v1/shops', ['name' => 'Boutique Awa', 'country' => 'SN'], $this->as('admin'));
         self::assertSame(['starter', 'trial', false, 1], [$shop['subscription']['plan'], $shop['subscription']['status'], $shop['subscription']['blocked'], $shop['subscription']['version']]);
         self::assertSame(['account.shop.created.v1', 'account.subscription.changed.v1'], array_map(static fn ($e): string => $e->type(), $this->events()->published()));
     }
 
     public function testOnlyAnAdministratorChangesTheSubscriptionAndTheWholeStateIsPublished(): void
     {
-        [, $shop] = $this->call('POST', '/api/v1/shops', ['name' => 'Boutique Awa', 'currency' => 'XOF'], $this->as('admin'));
+        [, $shop] = $this->call('POST', '/api/v1/shops', ['name' => 'Boutique Awa', 'country' => 'SN'], $this->as('admin'));
         $url = '/api/v1/shops/'.$shop['id'].'/subscription';
         $body = ['plan' => 'business', 'status' => 'active', 'ends_at' => '2027-01-31T23:59:59+00:00', 'stripe_account_id' => 'acct_1', 'spi_merchant_id' => 'spi-1'];
 
@@ -89,7 +89,7 @@ final class AccountApiTest extends ApiTestCase
 
     public function testASubscriptionChangeIsValidated(): void
     {
-        [, $shop] = $this->call('POST', '/api/v1/shops', ['name' => 'Boutique Awa', 'currency' => 'XOF'], $this->as('admin'));
+        [, $shop] = $this->call('POST', '/api/v1/shops', ['name' => 'Boutique Awa', 'country' => 'SN'], $this->as('admin'));
         $url = '/api/v1/shops/'.$shop['id'].'/subscription';
         foreach ([['plan' => 'gold', 'status' => 'active'], ['plan' => 'business', 'status' => 'late'], ['plan' => 'business', 'status' => 'active', 'ends_at' => 'someday'], ['plan' => 'business', 'status' => 'active', 'stripe_account_id' => 'sk_live secret!']] as $body) {
             [$status, $error] = $this->call('PUT', $url, $body, $this->as('admin'));

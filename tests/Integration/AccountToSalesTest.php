@@ -19,6 +19,7 @@ use Gnango\Kernel\Persistence\ConnectionFactory;
 use Gnango\Kernel\Persistence\DbalUnitOfWork;
 use Gnango\Kernel\Persistence\OutboxEventBus;
 use Gnango\Kernel\Security\Actor;
+use Gnango\Kernel\Security\Identity;
 use Gnango\Kernel\Security\Role;
 use Gnango\Kernel\Tests\TestDatabases;
 use Gnango\Sales\Application\OnShopCreated;
@@ -53,7 +54,7 @@ final class AccountToSalesTest extends TestCase
         $salesUow = new DbalUnitOfWork($sales);
         $profiles = new DbalProfileRepository($sales);
         $registry = new HandlerRegistry(
-            ['account.shop.created.v1' => new OnShopCreated($profiles), 'account.subscription.changed.v1' => new OnSubscriptionChanged($profiles)],
+            ['account.shop.created.v1' => new OnShopCreated($profiles), 'account.subscription.changed.v1' => new OnSubscriptionChanged($profiles), 'account.shop.updated.v1' => new \Gnango\Sales\Application\OnShopUpdated($profiles)],
             $salesUow,
             new DbalInbox($sales),
             'sales',
@@ -61,10 +62,11 @@ final class AccountToSalesTest extends TestCase
         $consumer = new BrokerConsumer($events, 'sales', $registry->callables(), retryDelay: 0.0);
         $consumer->start();
 
-        $admin = new Actor('0192e3a0-0000-7000-8000-0000000000ad', null, Role::ADMIN);
+        $admin = new Identity('0192e3a0-0000-7000-8000-0000000000ad', null, null, false, true);
+        $adminActor = new Actor('0192e3a0-0000-7000-8000-0000000000ad', null, Role::ADMIN);
         $bus = new OutboxEventBus($account, $clock, 'account');
         $accountUow = new DbalUnitOfWork($account);
-        $shop = (new CreateShop(new DbalShopRepository($account), $bus, $clock, $accountUow))($admin, 'Boutique Awa', 'EUR');
+        $shop = (new CreateShop(new DbalShopRepository($account), $bus, $clock, $accountUow))($admin, 'Boutique Awa', 'FR', 'EUR');
         $relay = new OutboxRelay($account, new BrokerPublisher($events));
         self::assertSame(2, $relay->runOnce());
         self::assertSame(2, $consumer->runOnce());
@@ -73,13 +75,20 @@ final class AccountToSalesTest extends TestCase
         self::assertSame([['social.share', 'social.facebook', 'social.whatsapp', 'social.tiktok', 'payments.spi', 'payments.stripe'], false, null], [$known?->features, $known?->blocked, $known?->stripeAccountId], 'the demo has no analysis');
         self::assertFalse($known->allows('analytics'));
 
-        (new ChangeSubscription(new DbalShopRepository($account), $bus, $accountUow))($admin, $shop->id, Plan::BUSINESS, SubscriptionStatus::ACTIVE, new \DateTimeImmutable('2027-01-05T10:00:00+00:00'), 'acct_1', null, 'M123');
+        (new ChangeSubscription(new DbalShopRepository($account), $bus, $accountUow))($adminActor, $shop->id, Plan::BUSINESS, SubscriptionStatus::ACTIVE, new \DateTimeImmutable('2027-01-05T10:00:00+00:00'), 'acct_1', null, 'M123');
         self::assertSame(1, $relay->runOnce());
         self::assertSame(1, $consumer->runOnce());
         $known = $salesUow->transactional($shop->id, fn () => $profiles->get($shop->id));
         self::assertSame([true, 'acct_1', 'M123', 2], [$known?->allows('analytics'), $known?->stripeAccountId, $known?->paypalMerchantId, $known?->subscriptionVersion]);
 
-        (new ChangeSubscription(new DbalShopRepository($account), $bus, $accountUow))($admin, $shop->id, Plan::BUSINESS, SubscriptionStatus::SUSPENDED, null, 'acct_1', null, 'M123');
+        // the owner edits the profile in account: VAT, delivery and PayPal reach what sales charges
+        (new \Gnango\Account\Application\UpdateShop(new DbalShopRepository($account), $bus, $accountUow))(new Actor('0192e3a0-0000-7000-8000-0000000000a1', $shop->id, Role::OWNER), 1, new \Gnango\Account\Domain\ProfilePatch(taxBp: 1925, deliveryFee: 1500, paypal: 'pay@example.com'));
+        self::assertSame(1, $relay->runOnce());
+        self::assertSame(1, $consumer->runOnce());
+        $known = $salesUow->transactional($shop->id, fn () => $profiles->get($shop->id));
+        self::assertSame([1925, 1500, 'pay@example.com', 2, 'acct_1', true], [$known?->taxBp, $known?->deliveryFee, $known?->paypal, $known?->profileVersion, $known?->stripeAccountId, $known?->allows('analytics')], 'the plan survives a profile update');
+
+        (new ChangeSubscription(new DbalShopRepository($account), $bus, $accountUow))($adminActor, $shop->id, Plan::BUSINESS, SubscriptionStatus::SUSPENDED, null, 'acct_1', null, 'M123');
         $relay->runOnce();
         $consumer->runOnce();
         self::assertTrue($salesUow->transactional($shop->id, fn () => $profiles->get($shop->id))?->blocked);

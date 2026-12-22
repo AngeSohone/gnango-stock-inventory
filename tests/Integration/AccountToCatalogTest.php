@@ -17,8 +17,7 @@ use Gnango\Kernel\Messaging\OutboxRelay;
 use Gnango\Kernel\Persistence\ConnectionFactory;
 use Gnango\Kernel\Persistence\DbalUnitOfWork;
 use Gnango\Kernel\Persistence\OutboxEventBus;
-use Gnango\Kernel\Security\Actor;
-use Gnango\Kernel\Security\Role;
+use Gnango\Kernel\Security\Identity;
 use Gnango\Kernel\Tests\TestDatabases;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
@@ -60,7 +59,7 @@ final class AccountToCatalogTest extends TestCase
             $clock,
             new DbalUnitOfWork($account),
         );
-        $shop = $create(new Actor('0192e3a0-0000-7000-8000-0000000000ad', null, Role::ADMIN), 'Boutique Awa', 'EUR');
+        $shop = $create(new Identity('0192e3a0-0000-7000-8000-0000000000ad', null, null, false, true), 'Boutique Awa', 'FR', 'EUR');
 
         // account's worker relays it, catalog's worker handles it
         self::assertSame(2, (new OutboxRelay($account, new BrokerPublisher($events)))->runOnce(), 'the shop and its subscription; catalog only subscribed to the first');

@@ -29,14 +29,25 @@ final readonly class ShopController
     ) {
     }
 
+    /**
+     * An administrator opens a shop (its owner joins by invitation); with SELF_SERVICE_SHOPS on, any signed-in user with a
+     * verified email opens their own and becomes its owner.
+     */
     #[Route('', methods: ['POST'])]
     public function create(Request $request): JsonResponse
     {
         $body = JsonBody::read($request);
+        $types = $body['product_types'] ?? [];
+        if (!is_array($types) || !array_is_list($types)) {
+            throw new InvalidValue('product_types is a list', 'product_types');
+        }
         $shop = ($this->createShop)(
-            $this->actors->resolve($request),
+            $this->actors->identity($request),
             JsonBody::string($body, 'name', 120),
-            JsonBody::string($body, 'currency', 3),
+            JsonBody::string($body, 'country', 2),
+            JsonBody::optionalString($body, 'currency', 3),
+            $types,
+            JsonBody::optionalString($body, 'slug', 40),
         );
 
         return new JsonResponse($shop->toArray(), 201, ['Location' => '/api/v1/shops/'.$shop->id]);
