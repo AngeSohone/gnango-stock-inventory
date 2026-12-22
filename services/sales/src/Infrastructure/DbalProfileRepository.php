@@ -27,7 +27,7 @@ final readonly class DbalProfileRepository implements ProfileRepository
     public function get(string $shopId): ?ShopProfile
     {
         $row = $this->connection->fetchAssociative(
-            'SELECT shop_id, name, currency, tax_bp, delivery_fee, free_delivery_from, express_fee, paypal, bank FROM shop_profiles WHERE shop_id = ?',
+            'SELECT shop_id, name, currency, tax_bp, delivery_fee, free_delivery_from, express_fee, paypal, bank, stripe_account_id, paypal_merchant_id, spi_merchant_id, features, plan_blocked, subscription_version FROM shop_profiles WHERE shop_id = ?',
             [$shopId],
         );
         if ($row === false) {
@@ -35,6 +35,9 @@ final readonly class DbalProfileRepository implements ProfileRepository
         }
         /** @var array{holder?: string, account?: string, bic?: string}|null $bank */
         $bank = $row['bank'] === null ? null : json_decode((string) $row['bank'], true, 8, JSON_THROW_ON_ERROR);
+
+        /** @var list<string>|null $features */
+        $features = $row['features'] === null ? null : json_decode((string) $row['features'], true, 4, JSON_THROW_ON_ERROR);
 
         return new ShopProfile(
             (string) $row['shop_id'],
@@ -46,6 +49,20 @@ final readonly class DbalProfileRepository implements ProfileRepository
             $row['express_fee'] === null ? null : (int) $row['express_fee'],
             $row['paypal'] === null ? null : (string) $row['paypal'],
             $bank,
+            $row['stripe_account_id'] === null ? null : (string) $row['stripe_account_id'],
+            $row['paypal_merchant_id'] === null ? null : (string) $row['paypal_merchant_id'],
+            $row['spi_merchant_id'] === null ? null : (string) $row['spi_merchant_id'],
+            $features,
+            (bool) $row['plan_blocked'],
+            (int) $row['subscription_version'],
+        );
+    }
+
+    public function updateBilling(ShopProfile $p): void
+    {
+        $this->connection->executeStatement(
+            'UPDATE shop_profiles SET stripe_account_id = ?, paypal_merchant_id = ?, spi_merchant_id = ?, features = ?::jsonb, plan_blocked = ?::boolean, subscription_version = ? WHERE shop_id = ?',
+            [$p->stripeAccountId, $p->paypalMerchantId, $p->spiMerchantId, $p->features === null ? null : json_encode($p->features, JSON_THROW_ON_ERROR), $p->blocked ? 'true' : 'false', $p->subscriptionVersion, $p->shopId],
         );
     }
 

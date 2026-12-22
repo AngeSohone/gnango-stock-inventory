@@ -12,8 +12,10 @@ use Gnango\Kernel\Money\Money;
 use Gnango\Kernel\Persistence\UnitOfWork;
 use Gnango\Kernel\Security\Actor;
 use Gnango\Kernel\Security\Permission;
+use Gnango\Sales\Domain\FeatureNotInPlan;
 use Gnango\Sales\Domain\Order;
 use Gnango\Sales\Domain\OrderStatus;
+use Gnango\Sales\Domain\ShopProfile;
 
 /**
  * The shop's analysis, computed from its orders. Money received = paid or shipped orders (a refunded one is
@@ -185,7 +187,7 @@ final readonly class Analytics
     }
 
     /**
-     * Customers by country and city (from the delivery address), what they spent, and the best ones.
+     * Customers by country and city (their own record, else the delivery address), what they spent, and the best ones.
      *
      * @return array<string, mixed>
      */
@@ -202,13 +204,18 @@ final readonly class Analytics
             $count = [];
             $place = [];
             $ids = [];
-            foreach ($this->orders->paidBetween($shop, $start, $end) as $o) {
+            $paid = $this->orders->paidBetween($shop, $start, $end);
+            $known = $this->customers->byIds($shop, array_values(array_unique(array_filter(array_map(static fn (Order $o): ?string => $o->customerId, $paid)))));
+            foreach ($paid as $o) {
                 $who = $o->customerId ?? 'phone:'.$o->buyer->phone;
                 $spent[$who] = ($spent[$who] ?? 0) + $o->total()->amount;
                 $count[$who] = ($count[$who] ?? 0) + 1;
                 $ids[$who] = $o->customerId;
-                // the latest delivery address tells where the customer is
-                if ($o->delivery !== null) {
+                // where the customer lives: their own record, else the latest delivery address
+                $own = $o->customerId === null ? null : $known[$o->customerId] ?? null;
+                if ($own !== null && ($own->country !== null || $own->city !== null)) {
+                    $place[$who] = [strtoupper((string) $own->country), mb_convert_case(trim((string) $own->city), MB_CASE_TITLE)];
+                } elseif ($o->delivery !== null) {
                     $place[$who] = [strtoupper((string) $o->delivery->country), mb_convert_case(trim($o->delivery->city), MB_CASE_TITLE)];
                 }
             }
@@ -248,9 +255,15 @@ final readonly class Analytics
         });
     }
 
+    /** The shop's currency; the analysis belongs to the Business plan (once account has told the plan). */
     private function currency(string $shop): Currency
     {
-        return ($this->profiles->get($shop) ?? throw new NotFound('this shop is not known to sales yet'))->currency;
+        $profile = $this->profiles->get($shop) ?? throw new NotFound('this shop is not known to sales yet');
+        if (!$profile->allows(ShopProfile::ANALYTICS)) {
+            throw new FeatureNotInPlan('the analysis is part of the Business plan', ShopProfile::ANALYTICS);
+        }
+
+        return $profile->currency;
     }
 
     private function checkPeriod(\DateTimeImmutable $start, \DateTimeImmutable $end, int $maxDays): void

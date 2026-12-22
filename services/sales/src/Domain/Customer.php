@@ -38,10 +38,11 @@ final class Customer extends AggregateRoot
     }
 
     /** @param array<string, string|null> $socials */
-    public static function create(string $shopId, string $phone, string $name, \DateTimeImmutable $now, ?string $email = null, array $socials = [], ?string $notes = null): self
+    public static function create(string $shopId, string $phone, string $name, \DateTimeImmutable $now, ?string $email = null, array $socials = [], ?string $notes = null, ?string $country = null, ?string $city = null): self
     {
         $customer = new self(Ids::new(), $shopId, $phone, $now);
         $customer->setDetails($name, $email, $socials, $notes);
+        $customer->setPlace($country, $city);
         $customer->changed(false);
 
         return $customer;
@@ -98,6 +99,35 @@ final class Customer extends AggregateRoot
         }
         if ($changed) {
             $this->changed();
+        }
+
+        return $changed;
+    }
+
+    /** Where the customer lives, from a delivery address or the payer's billing address: only filled when unknown. */
+    public function learnPlace(?string $country, ?string $city): bool
+    {
+        $changed = $this->setPlace($country, $city);
+        if ($changed) {
+            $this->changed();
+        }
+
+        return $changed;
+    }
+
+    private function setPlace(?string $country, ?string $city): bool
+    {
+        $country = $country === null ? null : strtoupper(trim($country));
+        $country = $country !== null && strlen($country) === 2 && ctype_alpha($country) ? $country : null;
+        $city = $city === null ? null : mb_substr(trim($city), 0, 120);
+        $changed = false;
+        if ($country !== null && $this->country === null) {
+            $this->country = $country;
+            $changed = true;
+        }
+        if ($city !== null && $city !== '' && $this->city === null) {
+            $this->city = $city;
+            $changed = true;
         }
 
         return $changed;

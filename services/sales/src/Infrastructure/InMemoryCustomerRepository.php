@@ -54,6 +54,11 @@ final class InMemoryCustomerRepository implements CustomerRepository
         return null;
     }
 
+    public function byIds(string $shopId, array $ids): array
+    {
+        return array_filter($this->customers, static fn (Customer $c): bool => $c->shopId === $shopId && in_array($c->id, $ids, true));
+    }
+
     public function list(string $shopId, ?string $search, int $limit): array
     {
         $mine = array_values(array_filter($this->customers, static fn (Customer $c): bool => $c->shopId === $shopId

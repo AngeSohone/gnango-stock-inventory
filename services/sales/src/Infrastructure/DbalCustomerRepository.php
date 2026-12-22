@@ -59,6 +59,24 @@ final readonly class DbalCustomerRepository implements CustomerRepository
         return $this->one('shop_id = ? AND email = ?', [$shopId, strtolower($email)], false);
     }
 
+    public function byIds(string $shopId, array $ids): array
+    {
+        if ($ids === []) {
+            return [];
+        }
+        $rows = $this->connection->fetchAllAssociative(
+            'SELECT '.self::COLUMNS.' FROM customers WHERE shop_id = ? AND id IN ('.implode(',', array_fill(0, count($ids), '?')).')',
+            [$shopId, ...$ids],
+        );
+        $found = [];
+        foreach ($rows as $row) {
+            $customer = $this->customer($row);
+            $found[$customer->id] = $customer;
+        }
+
+        return $found;
+    }
+
     public function list(string $shopId, ?string $search, int $limit): array
     {
         $where = 'shop_id = ?';

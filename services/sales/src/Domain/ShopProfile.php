@@ -22,7 +22,39 @@ final readonly class ShopProfile
         public ?int $expressFee = null,
         public ?string $paypal = null,
         public ?array $bank = null,
+        public ?string $stripeAccountId = null,
+        public ?string $paypalMerchantId = null,
+        public ?string $spiMerchantId = null,
+        /** @var list<string>|null what the plan includes; null while account has not told (then nothing is restricted) */
+        public ?array $features = null,
+        public bool $blocked = false,
+        public int $subscriptionVersion = 0,
     ) {
+    }
+
+    public const ANALYTICS = 'analytics';
+
+    /** Whether the plan includes a feature (everything, until account tells the plan). */
+    public function allows(string $feature): bool
+    {
+        return $this->features === null || in_array($feature, $this->features, true);
+    }
+
+    public function withNameAndCurrency(string $name, Currency $currency): self
+    {
+        return new self($this->shopId, $name, $currency, $this->taxBp, $this->deliveryFee, $this->freeDeliveryFrom, $this->expressFee, $this->paypal, $this->bank, $this->stripeAccountId, $this->paypalMerchantId, $this->spiMerchantId, $this->features, $this->blocked, $this->subscriptionVersion);
+    }
+
+    /** @param array{holder?: string, account?: string, bic?: string}|null $bank */
+    public function withSettings(int $taxBp, int $deliveryFee, ?int $freeDeliveryFrom, ?int $expressFee, ?string $paypal, ?array $bank): self
+    {
+        return new self($this->shopId, $this->name, $this->currency, $taxBp, $deliveryFee, $freeDeliveryFrom, $expressFee, $paypal, $bank, $this->stripeAccountId, $this->paypalMerchantId, $this->spiMerchantId, $this->features, $this->blocked, $this->subscriptionVersion);
+    }
+
+    /** @param list<string>|null $features */
+    public function withBilling(?string $stripeAccountId, ?string $paypalMerchantId, ?string $spiMerchantId, ?array $features, bool $blocked, int $version): self
+    {
+        return new self($this->shopId, $this->name, $this->currency, $this->taxBp, $this->deliveryFee, $this->freeDeliveryFrom, $this->expressFee, $this->paypal, $this->bank, $stripeAccountId, $paypalMerchantId, $spiMerchantId, $features, $blocked, $version);
     }
 
     /** The delivery fee, computed here and never taken from the client (null: nothing to charge). */

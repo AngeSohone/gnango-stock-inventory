@@ -48,6 +48,18 @@ final readonly class Money
         }
     }
 
+    /** `15000` for francs, `12.50` for euros: the amount the way payment providers write it. */
+    public function decimal(): string
+    {
+        $exponent = $this->currency->exponent();
+        if ($exponent === 0) {
+            return (string) $this->amount;
+        }
+        $unit = 10 ** $exponent;
+
+        return sprintf('%s%d.%0'.$exponent.'d', $this->amount < 0 ? '-' : '', intdiv(abs($this->amount), $unit), abs($this->amount) % $unit);
+    }
+
     /** @return array{amount: int, currency: string} */
     public function toArray(): array
     {

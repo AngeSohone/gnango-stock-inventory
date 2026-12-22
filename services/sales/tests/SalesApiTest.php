@@ -7,6 +7,9 @@ namespace Gnango\Sales\Tests;
 use Gnango\Kernel\Http\ServiceKernel;
 use Gnango\Kernel\Messaging\HandlerRegistry;
 use Gnango\Kernel\Tests\ApiTestCase;
+use Gnango\Sales\Infrastructure\Payments\FakePaymentGateway;
+use Gnango\Sales\Infrastructure\Payments\SpiNotification;
+use Gnango\Sales\Infrastructure\Payments\StripeSignature;
 use Gnango\Sales\Kernel;
 
 final class SalesApiTest extends ApiTestCase
@@ -122,8 +125,10 @@ final class SalesApiTest extends ApiTestCase
             [$status, $error] = $this->call('POST', '/api/v1/public/orders/'.$order['token'].'/payment', ['payment_method' => $method]);
             self::assertSame([409, 'PAYMENT_UNAVAILABLE'], [$status, $error['code']]);
         }
-        [$status] = $this->call('POST', '/api/v1/public/orders/'.$order['token'].'/payment', ['payment_method' => 'card']);
-        self::assertSame(422, $status, 'online methods have their own path');
+        [$status, $error] = $this->call('POST', '/api/v1/public/orders/'.$order['token'].'/payment', ['payment_method' => 'card']);
+        self::assertSame([409, 'PAYMENT_UNAVAILABLE'], [$status, $error['code']], 'no Stripe account approved for this shop');
+        [$status] = $this->call('POST', '/api/v1/public/orders/'.$order['token'].'/payment', ['payment_method' => 'cash']);
+        self::assertSame(422, $status, 'cash is for the shop');
         [$status] = $this->call('POST', '/api/v1/orders/'.$order['id'].'/payment-confirmation', null, $this->as('owner', self::SHOP));
         self::assertSame(409, $status, 'nothing was chosen, nothing to confirm');
     }
@@ -345,5 +350,170 @@ final class SalesApiTest extends ApiTestCase
         self::assertSame(['Awa Diop', 'Moussa'], array_column($zones['top_customers'], 'name'));
         self::assertSame([['', '', 1, 1, 30500], ['SN', 'Dakar', 1, 1, 15000]], array_map(static fn (array $z): array => [$z['country'], $z['city'], $z['customers'], $z['orders'], $z['spent']['amount']], $zones['cities']));
         self::assertSame(['', 'SN'], array_column($zones['countries'], 'country'));
+    }
+
+    private function subscribe(array $data): void
+    {
+        $handlers = $this->kernel->getContainer()->get(HandlerRegistry::class)->callables();
+        $handlers['account.subscription.changed.v1'](['id' => 'evt-sub-'.uniqid(), 'type' => 'account.subscription.changed.v1', 'source' => 'account', 'shopid' => self::SHOP, 'data' => ['shop_id' => self::SHOP] + $data]);
+    }
+
+    private function gateway(): FakePaymentGateway
+    {
+        return $this->kernel->getContainer()->get(FakePaymentGateway::class);
+    }
+
+    /** @return array<string, mixed> */
+    private function stripeEvent(string $type, array $payment, array $session = [], string $account = 'acct_shop'): array
+    {
+        return ['id' => 'evt_'.uniqid(), 'type' => $type, 'account' => $account, 'data' => ['object' => $session + [
+            'id' => 'cs_test_'.$payment['id'], 'payment_status' => 'paid', 'amount_total' => $payment['amount']['amount'], 'currency' => 'xof',
+            'metadata' => ['payment_id' => $payment['id'], 'shop_id' => self::SHOP, 'order_id' => $payment['order_id']],
+        ]]];
+    }
+
+    /** @return array{int, array<string, mixed>} */
+    private function stripeWebhook(array $event, ?string $signature = null): array
+    {
+        $body = json_encode($event, JSON_THROW_ON_ERROR);
+
+        return $this->call('POST', '/api/v1/public/webhooks/stripe', $event, ['Stripe-Signature' => $signature ?? StripeSignature::sign($body, 'whsec_test', time())]);
+    }
+
+    public function testOnlineMethodsAreOfferedOnlyOnceTheShopAccountIsApproved(): void
+    {
+        $this->know();
+        $order = $this->checkout();
+        $url = '/api/v1/public/orders/'.$order['token'].'/payment';
+        [, $none] = $this->call('GET', $url);
+        self::assertSame([], $none['methods']);
+
+        $this->subscribe(['stripe_account_id' => 'acct_shop', 'spi_merchant_id' => 'spi-shop', 'paypal_merchant_id' => 'M1']);
+        [, $offered] = $this->call('GET', $url);
+        self::assertSame(['card', 'spi'], $offered['methods'], 'PayPal checkout has no CFA franc');
+    }
+
+    public function testACardPaymentIsConfirmedOnlyByTheSignedWebhookAndTheCustomerLearnsWhoPaid(): void
+    {
+        $this->know();
+        $this->subscribe(['stripe_account_id' => 'acct_shop']);
+        [, $order] = $this->call('POST', '/api/v1/public/shops/'.self::SHOP.'/orders', ['buyer' => ['name' => 'Fanta', 'phone' => '+221773333333'], 'lines' => [['variant_id' => self::V1, 'quantity' => 1]]]);
+        [$status, $started] = $this->call('POST', '/api/v1/public/orders/'.$order['token'].'/payment', ['payment_method' => 'card']);
+        $payment = $started['payment'];
+        self::assertSame([201, 'pending', 'created', 15000], [$status, $payment['status'], $started['order']['status'], $payment['amount']['amount']]);
+        [, $again] = $this->call('POST', '/api/v1/public/orders/'.$order['token'].'/payment', ['payment_method' => 'card']);
+        self::assertSame($payment['id'], $again['payment']['id'], 'paying again: same checkout');
+
+        // nothing but a genuine, matching event pays
+        [$status] = $this->stripeWebhook($this->stripeEvent('checkout.session.completed', $payment), 't=1,v1=bad');
+        self::assertSame(400, $status);
+        self::assertSame('ignored', $this->stripeWebhook($this->stripeEvent('checkout.session.completed', $payment, [], 'acct_other'))[1]['result']);
+        self::assertSame('ignored', $this->stripeWebhook($this->stripeEvent('checkout.session.completed', $payment, ['amount_total' => 1]))[1]['result']);
+        self::assertSame('ignored', $this->stripeWebhook($this->stripeEvent('checkout.session.completed', $payment, ['id' => 'cs_other']))[1]['result']);
+        self::assertSame('waiting', $this->stripeWebhook($this->stripeEvent('checkout.session.completed', $payment, ['payment_status' => 'unpaid']))[1]['result']);
+        [, $view] = $this->call('GET', '/api/v1/public/orders/'.$order['token']);
+        self::assertSame('created', $view['status']);
+
+        $paid = $this->stripeEvent('checkout.session.completed', $payment, ['customer_details' => ['name' => 'Fanta S', 'email' => 'Fanta@Example.com', 'address' => ['country' => 'fr', 'city' => 'Lyon']]]);
+        self::assertSame('confirmed', $this->stripeWebhook($paid)[1]['result']);
+        self::assertSame('already', $this->stripeWebhook($paid)[1]['result'], 'Stripe retries');
+        [, $view] = $this->call('GET', '/api/v1/public/orders/'.$order['token']);
+        self::assertSame(['paid', 'card'], [$view['status'], $view['payment_method']]);
+        [, $receipt] = $this->call('GET', '/api/v1/public/orders/'.$order['token'].'/receipt');
+        self::assertSame(date('Y').'-000001', $receipt['receipt_number']);
+        self::assertSame(1, count(array_filter($this->events()->published(), static fn ($e): bool => $e->type() === 'sales.order.paid.v1')));
+
+        [, $customers] = $this->call('GET', '/api/v1/customers?q=Fanta', null, $this->as('owner', self::SHOP));
+        $fanta = $customers['items'][0];
+        self::assertSame(['FR', 'Lyon', 'fanta@example.com', 1, 15000, 'Fanta'], [$fanta['country'], $fanta['city'], $fanta['email'], $fanta['orders_count'], $fanta['total_spent']['amount'], $fanta['name']]);
+    }
+
+    public function testAFailedOrExpiredCardPaymentLeavesTheOrderOpenForAnotherTry(): void
+    {
+        $this->know();
+        $this->subscribe(['stripe_account_id' => 'acct_shop']);
+        $order = $this->checkout();
+        $url = '/api/v1/public/orders/'.$order['token'].'/payment';
+        [, $first] = $this->call('POST', $url, ['payment_method' => 'card']);
+        self::assertSame('failed', $this->stripeWebhook($this->stripeEvent('checkout.session.expired', $first['payment']))[1]['result']);
+        [, $view] = $this->call('GET', '/api/v1/public/orders/'.$order['token']);
+        self::assertSame('created', $view['status']);
+        [, $second] = $this->call('POST', $url, ['payment_method' => 'card']);
+        self::assertNotSame($first['payment']['id'], $second['payment']['id']);
+        [, $list] = $this->call('GET', $url);
+        self::assertSame(['failed', 'pending'], array_column($list['payments'], 'status'));
+        self::assertSame('confirmed', $this->stripeWebhook($this->stripeEvent('checkout.session.completed', $second['payment']))[1]['result']);
+
+        [$status, $error] = $this->call('POST', $url, ['payment_method' => 'card']);
+        self::assertSame([409, 'INVALID_ORDER_STATE'], [$status, $error['code']], 'a paid order is not paid twice');
+    }
+
+    public function testASpiNotificationConfirmsTheMobilePaymentOnlyWhenItMatches(): void
+    {
+        $this->know();
+        $this->subscribe(['spi_merchant_id' => 'spi-shop']);
+        $order = $this->checkout();
+        [, $started] = $this->call('POST', '/api/v1/public/orders/'.$order['token'].'/payment', ['payment_method' => 'spi']);
+        $payment = $started['payment'];
+        self::assertStringStartsWith('SPI|', (string) $payment['qr_payload']);
+        $note = ['id' => 'spi-'.$payment['id'], 'reference' => str_replace('-', '', self::SHOP).str_replace('-', '', $payment['id']), 'status' => 'paid', 'amount' => 15000, 'currency' => 'XOF', 'beneficiary' => 'spi-shop', 'payer' => ['name' => 'Moussa B', 'country' => 'sn', 'city' => 'Dakar']];
+        $send = fn (array $n, ?string $sig = null): array => $this->call('POST', '/api/v1/public/webhooks/spi', $n, [SpiNotification::SIGNATURE_HEADER => $sig ?? hash_hmac('sha256', json_encode($n, JSON_THROW_ON_ERROR), 'spi_secret_test')]);
+
+        self::assertSame(400, $send($note, 'deadbeef')[0]);
+        self::assertSame('ignored', $send(['beneficiary' => 'someone-else'] + $note)[1]['result']);
+        self::assertSame('ignored', $send(['amount' => 14999] + $note)[1]['result']);
+        self::assertSame('confirmed', $send($note)[1]['result']);
+        self::assertSame('already', $send($note)[1]['result']);
+        [, $view] = $this->call('GET', '/api/v1/public/orders/'.$order['token']);
+        self::assertSame(['paid', 'spi'], [$view['status'], $view['payment_method']]);
+    }
+
+    public function testAPayPalOrderIsCapturedOnApprovalAndConfirmedWithPayPalsOwnAmount(): void
+    {
+        $this->know('EUR');
+        $this->subscribe(['paypal_merchant_id' => 'M123']);
+        $order = $this->checkout();
+        [, $started] = $this->call('POST', '/api/v1/public/orders/'.$order['token'].'/payment', ['payment_method' => 'paypal_checkout']);
+        $payment = $started['payment'];
+        $approved = ['event_type' => 'CHECKOUT.ORDER.APPROVED', 'resource' => ['id' => 'PP-'.$payment['id'], 'purchase_units' => [['custom_id' => self::SHOP.':'.$payment['id'], 'payee' => ['merchant_id' => 'M123']]]]];
+
+        $this->gateway()->webhookGenuine = false;
+        self::assertSame(400, $this->call('POST', '/api/v1/public/webhooks/paypal', $approved)[0]);
+        $this->gateway()->webhookGenuine = true;
+
+        // PayPal refuses the capture: we wait for its own capture webhook
+        self::assertSame('waiting', $this->call('POST', '/api/v1/public/webhooks/paypal', $approved)[1]['result']);
+        $capture = fn (string $value): array => ['status' => 'COMPLETED', 'payer' => ['name' => ['given_name' => 'Léa', 'surname' => 'Martin'], 'email_address' => 'lea@example.com', 'address' => ['country_code' => 'FR']],
+            'purchase_units' => [['payments' => ['captures' => [['amount' => ['value' => $value, 'currency_code' => 'EUR']]]]]]];
+        $this->gateway()->captureAnswer = $capture('149.00');
+        self::assertSame('ignored', $this->call('POST', '/api/v1/public/webhooks/paypal', $approved)[1]['result'], 'the amount must match');
+        $other = ['resource' => ['purchase_units' => [['payee' => ['merchant_id' => 'M999']]]] + $approved['resource']] + $approved;
+        self::assertSame('ignored', $this->call('POST', '/api/v1/public/webhooks/paypal', $other)[1]['result'], 'not payable to the shop');
+
+        $this->gateway()->captureAnswer = $capture('150.00');
+        self::assertSame('confirmed', $this->call('POST', '/api/v1/public/webhooks/paypal', $approved)[1]['result']);
+        self::assertSame('already', $this->call('POST', '/api/v1/public/webhooks/paypal', $approved)[1]['result']);
+        [, $view] = $this->call('GET', '/api/v1/public/orders/'.$order['token']);
+        self::assertSame(['paid', 'paypal_checkout'], [$view['status'], $view['payment_method']]);
+    }
+
+    public function testTheAnalysisAndTheChargesBelongToTheBusinessPlanOnceAccountTellsThePlan(): void
+    {
+        $this->know();
+        $owner = $this->as('owner', self::SHOP);
+        [$status] = $this->call('GET', '/api/v1/analytics', null, $owner);
+        self::assertSame(200, $status, 'no plan known yet: nothing is restricted');
+
+        $this->subscribe(['features' => ['online_payments']]);
+        foreach (['/api/v1/analytics', '/api/v1/analytics/monthly', '/api/v1/analytics/customers', '/api/v1/expenses'] as $url) {
+            [$status, $error] = $this->call('GET', $url, null, $owner);
+            self::assertSame([402, 'PLAN_FEATURE_REQUIRED', 'analytics'], [$status, $error['code'], $error['details']['feature'] ?? null], $url);
+        }
+        [$status] = $this->call('POST', '/api/v1/expenses', ['spent_on' => date('Y-m-d'), 'category' => 'rent', 'amount' => 5], $owner);
+        self::assertSame(402, $status);
+
+        $this->subscribe(['features' => ['online_payments', 'analytics']]);
+        [$status] = $this->call('GET', '/api/v1/analytics', null, $owner);
+        self::assertSame(200, $status);
     }
 }

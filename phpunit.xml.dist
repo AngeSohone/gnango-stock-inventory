@@ -6,6 +6,8 @@
     <php>
         <env name="APP_ENV" value="test"/>
         <env name="APP_SECRET" value="test-secret"/>
+        <env name="STRIPE_WEBHOOK_SECRET" value="whsec_test"/>
+        <env name="SPI_WEBHOOK_SECRET" value="spi_secret_test"/>
         <env name="TEST_DATABASE_URL" value="" force="false"/>
     </php>
     <testsuites>

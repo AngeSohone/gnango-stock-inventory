@@ -13,6 +13,9 @@ interface ProfileRepository
 
     public function get(string $shopId): ?ShopProfile;
 
+    /** Writes what the subscription says: provider accounts, plan features, blocked. */
+    public function updateBilling(ShopProfile $profile): void;
+
     /** Writes the selling settings (VAT, delivery, PayPal, bank) of a shop that is known. */
     public function updateSettings(ShopProfile $profile): void;
 }

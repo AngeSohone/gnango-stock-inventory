@@ -37,7 +37,7 @@ final readonly class Checkout
             $lines = $this->lines->build($profile, $items);
             $subtotal = Order::create($shopId, 'tmp', $channel, $buyer, $lines, $profile->currency, $this->clock->now())->subtotal();
             $fee = $delivery === null ? null : $profile->deliveryFeeFor($subtotal, $option);
-            $customer = $this->customers->forBuyer($shopId, $buyer, $channel);
+            $customer = $this->customers->forBuyer($shopId, $buyer, $channel, $delivery);
             $order = Order::create($shopId, $this->numbers->order($shopId), $channel, $buyer, $lines, $profile->currency, $this->clock->now(), null, $note, $delivery, $fee, $option, $profile->taxBp, $customer->id);
             $this->orders->add($order);
             $this->events->publish($order->pullEvents());

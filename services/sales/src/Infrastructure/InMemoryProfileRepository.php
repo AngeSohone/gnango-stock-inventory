@@ -16,12 +16,17 @@ final class InMemoryProfileRepository implements ProfileRepository
     public function save(string $shopId, string $name, string $currency): void
     {
         $old = $this->profiles[$shopId] ?? null;
-        $this->profiles[$shopId] = new ShopProfile($shopId, $name, Currency::from($currency), $old->taxBp ?? 0, $old->deliveryFee ?? 0, $old?->freeDeliveryFrom, $old?->expressFee, $old?->paypal, $old?->bank);
+        $this->profiles[$shopId] = $old === null ? new ShopProfile($shopId, $name, Currency::from($currency)) : $old->withNameAndCurrency($name, Currency::from($currency));
     }
 
     public function get(string $shopId): ?ShopProfile
     {
         return $this->profiles[$shopId] ?? null;
+    }
+
+    public function updateBilling(ShopProfile $profile): void
+    {
+        $this->profiles[$profile->shopId] = $profile;
     }
 
     public function updateSettings(ShopProfile $profile): void

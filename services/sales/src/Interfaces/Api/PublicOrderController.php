@@ -10,6 +10,7 @@ use Gnango\Kernel\Id\Ids;
 use Gnango\Sales\Application\Checkout;
 use Gnango\Sales\Application\ManageOrders;
 use Gnango\Sales\Application\ManualPayment;
+use Gnango\Sales\Application\Payments\OnlinePayment;
 use Gnango\Sales\Domain\Channel;
 use Gnango\Sales\Domain\DeliveryOption;
 use Gnango\Sales\Domain\PaymentMethod;
@@ -23,7 +24,7 @@ use Symfony\Component\Routing\Attribute\Route;
 #[Route('/api/v1/public')]
 final readonly class PublicOrderController
 {
-    public function __construct(private Checkout $checkout, private ManageOrders $manage, private ManualPayment $manualPayment)
+    public function __construct(private Checkout $checkout, private ManageOrders $manage, private ManualPayment $manualPayment, private OnlinePayment $onlinePayment)
     {
     }
 
@@ -53,10 +54,25 @@ final readonly class PublicOrderController
         return new JsonResponse($this->manage->publicReceipt($token));
     }
 
+    /** The methods the customer can pay with, and the attempts so far. */
+    #[Route('/orders/{token}/payment', methods: ['GET'])]
+    public function payments(string $token): JsonResponse
+    {
+        $overview = $this->onlinePayment->overview($token);
+
+        return new JsonResponse(['methods' => $overview['methods'], 'payments' => array_map(static fn ($p): array => $p->toArray(), $overview['payments'])]);
+    }
+
+    /** PayPal or a transfer (instructions, the owner confirms), or an online method (a checkout, the provider's webhook confirms). */
     #[Route('/orders/{token}/payment', methods: ['POST'])]
     public function pay(string $token, Request $request): JsonResponse
     {
         $method = PaymentMethod::parse(JsonBody::string(JsonBody::read($request), 'payment_method', 20));
+        if ($method->online()) {
+            $payment = $this->onlinePayment->start($token, $method);
+
+            return new JsonResponse(['order' => $this->manage->viewPublic($token)->toArray(), 'payment' => $payment->toArray()], 201);
+        }
         if (!$method->manual()) {
             throw new InvalidValue('this payment method is not available on this link', 'payment_method');
         }

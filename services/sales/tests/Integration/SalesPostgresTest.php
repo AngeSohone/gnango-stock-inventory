@@ -25,6 +25,11 @@ use Gnango\Sales\Application\ManualPayment;
 use Gnango\Sales\Application\Numbers;
 use Gnango\Sales\Application\OnProductCreated;
 use Gnango\Sales\Application\OnShopCreated;
+use Gnango\Sales\Application\OnSubscriptionChanged;
+use Gnango\Sales\Application\Payments\ConfirmPayment;
+use Gnango\Sales\Application\Payments\HandleStripeEvent;
+use Gnango\Sales\Application\Payments\OnlinePayment;
+use Gnango\Sales\Application\Payments\PaymentMethods;
 use Gnango\Sales\Application\RecordShopSale;
 use Gnango\Sales\Application\Reviews;
 use Gnango\Sales\Application\Settings;
@@ -37,13 +42,16 @@ use Gnango\Sales\Domain\ExpenseCategory;
 use Gnango\Sales\Domain\InvalidOrderState;
 use Gnango\Sales\Domain\OrderStatus;
 use Gnango\Sales\Domain\PaymentMethod;
+use Gnango\Sales\Domain\PaymentStatus;
 use Gnango\Sales\Infrastructure\DbalCustomerRepository;
 use Gnango\Sales\Infrastructure\DbalExpenseRepository;
 use Gnango\Sales\Infrastructure\DbalOrderRepository;
+use Gnango\Sales\Infrastructure\DbalPaymentRepository;
 use Gnango\Sales\Infrastructure\DbalProfileRepository;
 use Gnango\Sales\Infrastructure\DbalReviewRepository;
 use Gnango\Sales\Infrastructure\DbalSequenceRepository;
 use Gnango\Sales\Infrastructure\DbalVariantRefRepository;
+use Gnango\Sales\Infrastructure\Payments\FakePaymentGateway;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
@@ -81,7 +89,7 @@ final class SalesPostgresTest extends TestCase
     protected function setUp(): void
     {
         $this->connection = ConnectionFactory::create(self::$url);
-        $this->connection->executeStatement('TRUNCATE expenses, reviews, customers, order_lines, orders, variant_refs, shop_profiles, counters, outbox, inbox CASCADE');
+        $this->connection->executeStatement('TRUNCATE payments, expenses, reviews, customers, order_lines, orders, variant_refs, shop_profiles, counters, outbox, inbox CASCADE');
         $this->clock = new FixedClock(new \DateTimeImmutable('2026-12-05T10:00:00+00:00'));
         $this->uow = new DbalUnitOfWork($this->connection);
         $this->orders = new DbalOrderRepository($this->connection);
@@ -416,5 +424,63 @@ final class SalesPostgresTest extends TestCase
         self::assertSame(['Awa', 31500], [$z['top_customers'][0]['name'], $z['top_customers'][0]['spent']['amount']]);
         $this->know(self::SHOP_B);
         self::assertSame(0, $this->analytics()->overview($this->actor(self::SHOP_B), new \DateTimeImmutable('2026-12-01'), new \DateTimeImmutable('2026-12-31'))['orders']);
+    }
+
+    private function subscribe(string $shop, array $data, int $version = 0): void
+    {
+        $this->uow->transactional($shop, fn () => (new OnSubscriptionChanged($this->profiles))(['aggregateversion' => $version, 'data' => ['shop_id' => $shop] + $data]));
+    }
+
+    public function testTheSubscriptionKeepsProviderAccountsAndPlanAndIgnoresALateEvent(): void
+    {
+        $this->know(self::SHOP_A);
+        $before = $this->uow->transactional(self::SHOP_A, fn () => $this->profiles->get(self::SHOP_A));
+        self::assertNull($before?->features, 'the plan is not known yet');
+        $this->subscribe(self::SHOP_A, ['stripe_account_id' => 'acct_1', 'spi_merchant_id' => 'spi-1', 'features' => ['analytics'], 'status' => 'active'], 3);
+        $this->subscribe(self::SHOP_A, ['features' => [], 'status' => 'suspended'], 2); // arrived late
+        $p = $this->uow->transactional(self::SHOP_A, fn () => $this->profiles->get(self::SHOP_A));
+        self::assertSame(['acct_1', 'spi-1', null, ['analytics'], false, 3], [$p?->stripeAccountId, $p?->spiMerchantId, $p?->paypalMerchantId, $p?->features, $p?->blocked, $p?->subscriptionVersion]);
+        $this->subscribe(self::SHOP_A, ['stripe_account_id' => 'acct_1', 'features' => ['analytics'], 'status' => 'suspended'], 4); // each event is the whole state
+        self::assertTrue($this->uow->transactional(self::SHOP_A, fn () => $this->profiles->get(self::SHOP_A))?->blocked);
+        // the selling settings survive
+        (new Settings($this->profiles, $this->uow))->update($this->actor(self::SHOP_A), 1800, 1000, null, null, null, null);
+        self::assertSame('acct_1', $this->uow->transactional(self::SHOP_A, fn () => $this->profiles->get(self::SHOP_A))?->stripeAccountId);
+    }
+
+    public function testACardPaymentIsStoredConfirmedOnceByTheWebhookAndPaysTheOrder(): void
+    {
+        $this->know(self::SHOP_A);
+        $this->subscribe(self::SHOP_A, ['stripe_account_id' => 'acct_1']);
+        $gateway = new FakePaymentGateway();
+        $payments = new DbalPaymentRepository($this->connection);
+        $online = new OnlinePayment($this->orders, $payments, $this->profiles, $gateway, new PaymentMethods($gateway), $this->clock, $this->uow);
+        $confirm = new ConfirmPayment($payments, $this->orders, $this->customers(), $this->settlement(), $this->events, $this->clock, $this->uow);
+        $webhook = new HandleStripeEvent($payments, $this->profiles, $confirm, $this->uow);
+
+        $id = $this->checkout(self::SHOP_A);
+        $token = $this->manage()->get($this->actor(self::SHOP_A), $id)->token;
+        $payment = $online->start($token, PaymentMethod::CARD);
+        self::assertSame($payment->id, $online->start($token, PaymentMethod::CARD)->id, 'same pending checkout');
+        self::assertSame(['card'], $online->overview($token)['methods']);
+        $event = ['type' => 'checkout.session.completed', 'account' => 'acct_1', 'data' => ['object' => [
+            'id' => 'cs_test_'.$payment->id, 'payment_status' => 'paid', 'amount_total' => $payment->amount->amount, 'currency' => 'xof',
+            'metadata' => ['payment_id' => $payment->id, 'shop_id' => self::SHOP_A],
+            'customer_details' => ['email' => 'payer@x.io', 'address' => ['country' => 'SN', 'city' => 'Thies']],
+        ]]];
+
+        self::assertSame('confirmed', $webhook($event));
+        self::assertSame('already', $webhook($event));
+        $order = $this->manage()->get($this->actor(self::SHOP_A), $id);
+        self::assertSame([OrderStatus::PAID, PaymentMethod::CARD, '2026-000001'], [$order->status(), $order->method(), $order->receiptNumber()]);
+        $customer = $this->customers()->list($this->actor(self::SHOP_A), 'Moussa')[0];
+        self::assertSame([1, 'SN', 'Dakar', 'm@x.io'], [$customer->ordersCount, $customer->country, $customer->city, $customer->email], 'the delivery address came first: the payer\'s place only fills what is unknown');
+        $stored = $this->uow->transactional(self::SHOP_A, fn () => $payments->forOrder(self::SHOP_A, $id));
+        self::assertSame([PaymentStatus::CONFIRMED, 2], [$stored[0]->status(), $stored[0]->version()]);
+
+        $this->connection->executeStatement("SELECT set_config('app.bypass_rls', 'on', false)");
+        self::assertSame(1, (int) $this->connection->fetchOne("SELECT count(*) FROM outbox WHERE routing_key = 'sales.order.paid.v1'"));
+        $this->connection->executeStatement("SELECT set_config('app.bypass_rls', 'off', false)");
+        self::assertSame(0, (int) $this->connection->fetchOne('SELECT count(*) FROM payments'), 'no scope: nothing visible');
+        self::assertSame([], $this->uow->transactional(self::SHOP_B, fn () => $payments->forOrder(self::SHOP_B, $id)));
     }
 }

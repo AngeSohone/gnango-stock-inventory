@@ -56,7 +56,7 @@ final readonly class Settings
 
         return $this->unitOfWork->transactional($shop, function () use ($shop, $taxBp, $deliveryFee, $freeDeliveryFrom, $expressFee, $paypal, $bank): ShopProfile {
             $current = $this->profiles->get($shop) ?? throw new NotFound('this shop is not known to sales yet');
-            $next = new ShopProfile($shop, $current->name, $current->currency, $taxBp, $deliveryFee, $freeDeliveryFrom, $expressFee, $paypal, $bank);
+            $next = $current->withSettings($taxBp, $deliveryFee, $freeDeliveryFrom, $expressFee, $paypal, $bank);
             $this->profiles->updateSettings($next);
 
             return $next;
