@@ -63,7 +63,7 @@ final class AccountToCatalogTest extends TestCase
         $shop = $create(new Actor('0192e3a0-0000-7000-8000-0000000000ad', null, Role::ADMIN), 'Boutique Awa', 'EUR');
 
         // account's worker relays it, catalog's worker handles it
-        self::assertSame(1, (new OutboxRelay($account, new BrokerPublisher($events)))->runOnce());
+        self::assertSame(2, (new OutboxRelay($account, new BrokerPublisher($events)))->runOnce(), 'the shop and its subscription; catalog only subscribed to the first');
         self::assertSame(1, $consumer->runOnce());
 
         $known = $catalogUow->transactional($shop->id, fn () => $settings->get($shop->id));

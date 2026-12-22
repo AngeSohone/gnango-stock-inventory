@@ -77,7 +77,7 @@ final class AccountPostgresTest extends TestCase
         $shop = (new GetShop($this->shops, $this->uow))($this->admin(), $id);
         self::assertSame(['Boutique Awa', 'XOF'], [$shop->name, $shop->currency->value]);
 
-        $row = $this->connection->fetchAssociative('SELECT routing_key, envelope, published_at FROM outbox');
+        $row = $this->connection->fetchAssociative("SELECT routing_key, envelope, published_at FROM outbox WHERE routing_key = 'account.shop.created.v1'");
         self::assertIsArray($row);
         self::assertSame('account.shop.created.v1', $row['routing_key']);
         self::assertNull($row['published_at']);
@@ -121,5 +121,39 @@ final class AccountPostgresTest extends TestCase
         $create = new CreateShop($this->shops, new OutboxEventBus($this->connection, $this->clock, 'account'), $this->clock, $this->uow);
         $this->expectException(PermissionDenied::class);
         $create(new Actor('0192e3a0-0000-7000-8000-000000000001', '0192e3a0-0000-7000-8000-0000000000a1', Role::OWNER), 'Boutique', 'XOF');
+    }
+
+    private function change(string $id, string $plan = 'business', string $status = 'active', ?string $stripe = 'acct_1'): \Gnango\Account\Domain\Shop
+    {
+        $change = new \Gnango\Account\Application\ChangeSubscription($this->shops, new OutboxEventBus($this->connection, $this->clock, 'account'), $this->uow);
+
+        return $change($this->admin(), $id, \Gnango\Account\Domain\Plan::parse($plan), \Gnango\Account\Domain\SubscriptionStatus::parse($status), new \DateTimeImmutable('2027-01-05T10:00:00+00:00'), $stripe, 'spi-1', null);
+    }
+
+    public function testANewShopStartsItsTrialAndTellsItsSubscriptionWithAVersion(): void
+    {
+        $id = $this->open();
+        $shop = (new GetShop($this->shops, $this->uow))($this->admin(), $id);
+        self::assertSame(['starter', 'trial', 1, '2027-01-04'], [$shop->plan()->value, $shop->status()->value, $shop->subscriptionVersion(), $shop->endsAt()?->format('Y-m-d')]);
+        $row = $this->connection->fetchAssociative("SELECT envelope FROM outbox WHERE routing_key = 'account.subscription.changed.v1'");
+        self::assertIsArray($row);
+        $envelope = json_decode((string) $row['envelope'], true);
+        self::assertSame([1, 'starter', 200, 2], [$envelope['aggregateversion'], $envelope['data']['plan'], $envelope['data']['max_products'], $envelope['data']['max_users']]);
+        self::assertNotContains('analytics', $envelope['data']['features']);
+    }
+
+    public function testAnAdministratorChangesTheSubscriptionAndEveryChangeIsAVersionedEvent(): void
+    {
+        $id = $this->open();
+        $this->change($id);
+        $this->change($id, 'business', 'suspended');
+        $shop = (new GetShop($this->shops, $this->uow))($this->admin(), $id);
+        self::assertSame(['business', 'suspended', 3, 'acct_1', 'spi-1', null], [$shop->plan()->value, $shop->status()->value, $shop->subscriptionVersion(), $shop->stripeAccountId(), $shop->spiMerchantId(), $shop->paypalMerchantId()]);
+        $versions = $this->connection->fetchFirstColumn("SELECT envelope->>'aggregateversion' FROM outbox WHERE routing_key = 'account.subscription.changed.v1' ORDER BY (envelope->>'aggregateversion')::int");
+        self::assertSame(['1', '2', '3'], $versions);
+
+        $owner = new Actor('0192e3a0-0000-7000-8000-000000000001', $id, Role::OWNER);
+        $this->expectException(PermissionDenied::class);
+        (new \Gnango\Account\Application\ChangeSubscription($this->shops, new OutboxEventBus($this->connection, $this->clock, 'account'), $this->uow))($owner, $id, \Gnango\Account\Domain\Plan::BUSINESS, \Gnango\Account\Domain\SubscriptionStatus::ACTIVE, null, null, null, null);
     }
 }

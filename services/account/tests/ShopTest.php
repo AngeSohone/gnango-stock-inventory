@@ -15,8 +15,7 @@ final class ShopTest extends TestCase
         $shop = Shop::create('  Boutique Awa ', 'XOF', new \DateTimeImmutable('2026-12-05'));
         self::assertSame('Boutique Awa', $shop->name);
         $events = $shop->pullEvents();
-        self::assertCount(1, $events);
-        self::assertSame('account.shop.created.v1', $events[0]->type());
+        self::assertSame(['account.shop.created.v1', 'account.subscription.changed.v1'], array_map(static fn ($e): string => $e->type(), $events));
         self::assertSame([], $shop->pullEvents(), 'events are pulled once');
     }
 

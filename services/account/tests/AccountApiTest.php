@@ -57,4 +57,45 @@ final class AccountApiTest extends ApiTestCase
         [$status, $error] = $this->call('GET', '/api/v1/shops/'.$shop['id'], null, $this->as('owner', '0192e3a0-0000-7000-8000-0000000000bb'));
         self::assertSame([404, 'NOT_FOUND'], [$status, $error['code']]);
     }
+
+    public function testAShopOpensOnTheDemoAndTellsItsSubscription(): void
+    {
+        [, $shop] = $this->call('POST', '/api/v1/shops', ['name' => 'Boutique Awa', 'currency' => 'XOF'], $this->as('admin'));
+        self::assertSame(['starter', 'trial', false, 1], [$shop['subscription']['plan'], $shop['subscription']['status'], $shop['subscription']['blocked'], $shop['subscription']['version']]);
+        self::assertSame(['account.shop.created.v1', 'account.subscription.changed.v1'], array_map(static fn ($e): string => $e->type(), $this->events()->published()));
+    }
+
+    public function testOnlyAnAdministratorChangesTheSubscriptionAndTheWholeStateIsPublished(): void
+    {
+        [, $shop] = $this->call('POST', '/api/v1/shops', ['name' => 'Boutique Awa', 'currency' => 'XOF'], $this->as('admin'));
+        $url = '/api/v1/shops/'.$shop['id'].'/subscription';
+        $body = ['plan' => 'business', 'status' => 'active', 'ends_at' => '2027-01-31T23:59:59+00:00', 'stripe_account_id' => 'acct_1', 'spi_merchant_id' => 'spi-1'];
+
+        [$status] = $this->call('PUT', $url, $body, $this->as('owner', $shop['id']));
+        self::assertSame(403, $status);
+        [$status, $changed] = $this->call('PUT', $url, $body, $this->as('admin'));
+        self::assertSame([200, 'business', 2, 'acct_1'], [$status, $changed['subscription']['plan'], $changed['subscription']['version'], $changed['subscription']['stripe_account_id']]);
+        $event = $this->events()->published()[2];
+        self::assertSame('account.subscription.changed.v1', $event->type());
+        self::assertSame(2, $event->aggregateVersion());
+        self::assertContains('analytics', $event->data()['features']);
+        self::assertSame([null, null, 'spi-1'], [$event->data()['max_users'], $event->data()['max_products'], $event->data()['spi_merchant_id']]);
+
+        [, $again] = $this->call('PUT', $url, $body, $this->as('admin'));
+        self::assertSame(3, $again['subscription']['version'], 'the same call again re-sends the state');
+        [, $read] = $this->call('GET', '/api/v1/shops/'.$shop['id'], null, $this->as('owner', $shop['id']));
+        self::assertSame('business', $read['subscription']['plan']);
+    }
+
+    public function testASubscriptionChangeIsValidated(): void
+    {
+        [, $shop] = $this->call('POST', '/api/v1/shops', ['name' => 'Boutique Awa', 'currency' => 'XOF'], $this->as('admin'));
+        $url = '/api/v1/shops/'.$shop['id'].'/subscription';
+        foreach ([['plan' => 'gold', 'status' => 'active'], ['plan' => 'business', 'status' => 'late'], ['plan' => 'business', 'status' => 'active', 'ends_at' => 'someday'], ['plan' => 'business', 'status' => 'active', 'stripe_account_id' => 'sk_live secret!']] as $body) {
+            [$status, $error] = $this->call('PUT', $url, $body, $this->as('admin'));
+            self::assertSame([422, 'INVALID_VALUE'], [$status, $error['code']], json_encode($body));
+        }
+        [$status] = $this->call('PUT', '/api/v1/shops/0192e3a0-0000-7000-8000-0000000000bb/subscription', ['plan' => 'business', 'status' => 'active'], $this->as('admin'));
+        self::assertSame(404, $status);
+    }
 }

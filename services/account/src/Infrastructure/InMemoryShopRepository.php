@@ -18,8 +18,13 @@ final class InMemoryShopRepository implements ShopRepository
         $this->shops[$shop->id] = $shop;
     }
 
-    public function get(string $id): ?Shop
+    public function get(string $id, bool $lock = false): ?Shop
     {
         return $this->shops[$id] ?? null;
+    }
+
+    public function update(Shop $shop): void
+    {
+        $this->shops[$shop->id] = $shop;
     }
 }

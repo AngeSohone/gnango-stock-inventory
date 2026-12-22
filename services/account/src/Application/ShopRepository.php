@@ -10,5 +10,9 @@ interface ShopRepository
 {
     public function add(Shop $shop): void;
 
-    public function get(string $id): ?Shop;
+    /** `$lock` holds the row until the end of the transaction. */
+    public function get(string $id, bool $lock = false): ?Shop;
+
+    /** Writes the subscription of a shop that exists. */
+    public function update(Shop $shop): void;
 }

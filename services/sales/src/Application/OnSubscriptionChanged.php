@@ -12,7 +12,7 @@ use Gnango\Kernel\Messaging\AsEventHandler;
 #[AsEventHandler('account.subscription.changed.v1')]
 final readonly class OnSubscriptionChanged
 {
-    private const BLOCKED = ['suspended', 'cancelled', 'blocked'];
+    private const BLOCKED = ['expired', 'suspended'];
 
     public function __construct(private ProfileRepository $profiles)
     {

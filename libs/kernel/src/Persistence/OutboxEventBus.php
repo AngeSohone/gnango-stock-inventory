@@ -8,6 +8,7 @@ use Doctrine\DBAL\Connection;
 use Gnango\Kernel\Clock\Clock;
 use Gnango\Kernel\Event\DomainEvent;
 use Gnango\Kernel\Event\EventBus;
+use Gnango\Kernel\Event\Versioned;
 use Gnango\Kernel\Id\Ids;
 
 /**
@@ -41,6 +42,9 @@ final readonly class OutboxEventBus implements EventBus
             'datacontenttype' => 'application/json',
             'data' => $event->data(),
         ];
+        if ($event instanceof Versioned) {
+            $envelope['aggregateversion'] = $event->aggregateVersion();
+        }
         $this->connection->executeStatement(
             'INSERT INTO outbox (id, routing_key, envelope, created_at) VALUES (?, ?, ?, ?)',
             [$envelope['id'], $event->type(), json_encode($envelope, JSON_THROW_ON_ERROR), $this->clock->now()->format('Y-m-d H:i:sP')],
