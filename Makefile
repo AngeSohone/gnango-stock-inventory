@@ -42,7 +42,7 @@ cs-fix: ## Fix the code style
 
 check: cs stan test ## What CI runs first
 
-up: ## Start PostgreSQL, migrate catalog, start the five services
+up: ## Start PostgreSQL, migrate and start the five services and their workers
 	$(COMPOSE) up --build -d
 
 down: ## Stop everything

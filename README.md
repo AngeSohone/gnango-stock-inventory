@@ -1,6 +1,6 @@
 # Gnango, PHP version
 
-The Gnango monorepo rewritten in **PHP 8.3 + Symfony 7**: five services (account, catalog, inventory, marketing, sales) in one repository, same architecture as the Python version (Clean Architecture, events, shop isolation, identity from the gateway's headers). This is a **skeleton with a first end-to-end slice**, not a port of every feature.
+The Gnango monorepo rewritten in **PHP 8.3 + Symfony 7**: five services (account, catalog, inventory, marketing, sales) in one repository, same architecture as the Python version (Clean Architecture, events, shop isolation, identity from the gateway's headers). All five services are **ported in full**: same routes, JSON shapes, statuses and events as the Python services, persisted in PostgreSQL. The differences that remain are listed in each service's row below.
 
 ## What exists
 
@@ -49,7 +49,7 @@ libs/kernel/src            shared building blocks (no service knowledge)
 services/<svc>/src
     Domain/                pure PHP: aggregates, value objects, events
     Application/           use cases and repository interfaces
-    Infrastructure/        repositories (in memory today)
+    Infrastructure/        repositories (DBAL for PostgreSQL, in memory for tests), provider clients
     Interfaces/Api/        Symfony controllers (attribute routes)
 services/<svc>/config      container wiring
 services/<svc>/public      front controller
@@ -71,7 +71,7 @@ make stan        PHPStan level 8
 make cs          code style check
 make run-catalog one service on http://localhost:8000
 make migrate SERVICE=catalog DATABASE_URL=postgresql://…   apply migrations
-make up          PostgreSQL, the catalog migration, then the five services (ports 8101 to 8105)
+make up          PostgreSQL, the migrations and workers of the five services, then the services (ports 8101 to 8105)
 ```
 
 Try it (identity comes from the headers the gateway will set, so send them yourself in dev):
@@ -91,4 +91,4 @@ curl -X POST localhost:8000/api/v1/shops -H 'X-Gnango-User-Id: 0192e3a0-0000-700
 
 ## Not done yet
 
-The same persistence, handlers and worker for the other four services (all five are done), Keycloak and the gateway, the other services' features (campaigns, orders and payments), OpenAPI contracts, the web app and the mobile app (they can keep calling these APIs once the contracts match), observability, and a production runtime (FrankenPHP or PHP-FPM behind Caddy: the built-in server in the `Containerfile` is for development only).
+Keycloak and the gateway, OpenAPI contracts generated from the PHP code (the Python contracts are the reference today, checked for sales by `RouteParityTest`), the web app and the mobile app (they can call these APIs, which follow the Python contracts), observability, tests against the real payment, WhatsApp and SMTP providers (only simulated servers so far), and a production runtime (FrankenPHP or PHP-FPM behind Caddy: the built-in server in the `Containerfile` is for development only).
