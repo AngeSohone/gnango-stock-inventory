@@ -86,7 +86,7 @@ final class Wiring
             'catalog.product.updated.v1' => $changed,
             'catalog.product.archived.v1' => $changed,
             'catalog.product.opening-stock.v1' => new OnOpeningStock($this->stockRepository, $this->warehouse, $this->events, $this->clock),
-            'sales.order.placed.v1' => new OnOrderPlaced($this->desk),
+            'sales.order.placed.v1' => new OnOrderPlaced($this->desk, $this->clock),
             'sales.order.paid.v1' => new OnOrderPaid($this->desk),
             'sales.order.cancelled.v1' => new OnOrderCancelled($this->desk),
             'sales.order.hold-extended.v1' => new OnOrderHoldExtended($this->desk),
