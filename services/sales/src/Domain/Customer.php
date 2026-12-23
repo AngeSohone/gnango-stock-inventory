@@ -4,31 +4,33 @@ declare(strict_types=1);
 
 namespace Gnango\Sales\Domain;
 
-use Gnango\Kernel\Error\InvalidValue;
 use Gnango\Kernel\Event\AggregateRoot;
 use Gnango\Kernel\Id\Ids;
 use Gnango\Kernel\Money\Money;
 
-/** A shop's customer, known by phone number (E.164), with their social accounts and what they bought. */
+/** A shop's customer, known by phone number (E.164), with their social accounts and what they bought. The repository adds one to the version when it saves. */
 final class Customer extends AggregateRoot
 {
-    private const SOCIAL_CHANNELS = ['facebook', 'instagram', 'whatsapp', 'tiktok'];
+    public const NAME_MAX = 120;
+    public const HANDLE_MAX = 200;
+    public const NOTES_MAX = 2000;
+    private const PERSON_NAMESPACE = '6f1d3a52-6c0e-4d8b-9a37-2b0d1c9e5a10';
 
     /** @param array<string, string> $socials */
-    private function __construct(
+    public function __construct(
         public readonly string $id,
         public readonly string $shopId,
         public readonly string $phone,
+        public string $name,
         public readonly \DateTimeImmutable $createdAt,
-        public string $name = '',
         public ?string $email = null,
         public ?string $country = null,
         public ?string $city = null,
         public array $socials = [],
-        public ?string $notes = null,
         public WhatsAppConsent $consent = WhatsAppConsent::UNKNOWN,
         public ?\DateTimeImmutable $consentAt = null,
         public ?ConsentSource $consentSource = null,
+        public ?string $notes = null,
         public int $ordersCount = 0,
         public ?Money $totalSpent = null,
         public ?\DateTimeImmutable $firstPurchaseAt = null,
@@ -38,48 +40,25 @@ final class Customer extends AggregateRoot
     }
 
     /** @param array<string, string|null> $socials */
-    public static function create(string $shopId, string $phone, string $name, \DateTimeImmutable $now, ?string $email = null, array $socials = [], ?string $notes = null, ?string $country = null, ?string $city = null): self
+    public static function create(string $shopId, string $phone, string $name, \DateTimeImmutable $now, ?string $email = null, array $socials = [], ?string $notes = null): self
     {
-        $customer = new self(Ids::new(), $shopId, $phone, $now);
-        $customer->setDetails($name, $email, $socials, $notes);
-        $customer->setPlace($country, $city);
-        $customer->changed(false);
+        $customer = new self(Ids::new(), $shopId, $phone, '', $now);
+        $customer->set($name, $email, $socials, $notes);
+        $customer->changed();
 
         return $customer;
     }
 
-    /**
-     * Rebuilds a stored customer: no validation and no event.
-     *
-     * @param array<string, string> $socials
-     */
-    public static function restore(
-        string $id,
-        string $shopId,
-        string $phone,
-        \DateTimeImmutable $createdAt,
-        string $name,
-        ?string $email,
-        ?string $country,
-        ?string $city,
-        array $socials,
-        ?string $notes,
-        WhatsAppConsent $consent,
-        ?\DateTimeImmutable $consentAt,
-        ?ConsentSource $consentSource,
-        int $ordersCount,
-        ?Money $totalSpent,
-        ?\DateTimeImmutable $firstPurchaseAt,
-        ?\DateTimeImmutable $lastPurchaseAt,
-        int $version,
-    ): self {
-        return new self($id, $shopId, $phone, $createdAt, $name, $email, $country, $city, $socials, $notes, $consent, $consentAt, $consentSource, $ordersCount, $totalSpent, $firstPurchaseAt, $lastPurchaseAt, $version);
+    /** The same person across shops: each shop keeps its own record, and this key (from the phone number) lets administrators see they are one. Shops never see it. */
+    public function personId(): string
+    {
+        return Ids::derive(self::PERSON_NAMESPACE, $this->phone);
     }
 
     /** @param array<string, string|null> $socials */
     public function update(string $name, ?string $email, array $socials, ?string $notes): void
     {
-        $this->setDetails($name, $email, $socials, $notes);
+        $this->set($name, $email, $socials, $notes);
         $this->changed();
     }
 
@@ -87,13 +66,13 @@ final class Customer extends AggregateRoot
     public function learn(string $name, Channel $channel, ?string $handle): bool
     {
         $changed = false;
-        $name = mb_substr(trim($name), 0, 120);
+        $name = mb_substr(trim($name), 0, self::NAME_MAX);
         if ($name !== '' && $this->name === '') {
             $this->name = $name;
             $changed = true;
         }
         $handle = self::cleanHandle($handle);
-        if ($handle !== null && in_array($channel->value, self::SOCIAL_CHANNELS, true) && ($this->socials[$channel->value] ?? null) !== $handle) {
+        if ($handle !== null && $channel->social() && ($this->socials[$channel->value] ?? null) !== $handle) {
             $this->socials[$channel->value] = $handle;
             $changed = true;
         }
@@ -104,10 +83,25 @@ final class Customer extends AggregateRoot
         return $changed;
     }
 
-    /** Where the customer lives, from a delivery address or the payer's billing address: only filled when unknown. */
-    public function learnPlace(?string $country, ?string $city): bool
+    /**
+     * The payment (or the delivery address) tells us who they are: fills what we do not know yet and never overwrites what the shop or
+     * the customer typed. An email another customer already holds is not taken (one customer, one email).
+     */
+    public function learnPayer(PayerInfo $payer, bool $emailTaken = false): bool
     {
-        $changed = $this->setPlace($country, $city);
+        $changed = false;
+        if ($payer->name !== null && $this->name === '') {
+            [$this->name, $changed] = [mb_substr($payer->name, 0, self::NAME_MAX), true];
+        }
+        if ($payer->email !== null && $this->email === null && !$emailTaken) {
+            [$this->email, $changed] = [$payer->email, true];
+        }
+        if ($payer->country !== null && $this->country === null) {
+            [$this->country, $changed] = [$payer->country, true];
+        }
+        if ($payer->city !== null && $this->city === null) {
+            [$this->city, $changed] = [$payer->city, true];
+        }
         if ($changed) {
             $this->changed();
         }
@@ -115,52 +109,37 @@ final class Customer extends AggregateRoot
         return $changed;
     }
 
-    private function setPlace(?string $country, ?string $city): bool
-    {
-        $country = $country === null ? null : strtoupper(trim($country));
-        $country = $country !== null && strlen($country) === 2 && ctype_alpha($country) ? $country : null;
-        $city = $city === null ? null : mb_substr(trim($city), 0, 120);
-        $changed = false;
-        if ($country !== null && $this->country === null) {
-            $this->country = $country;
-            $changed = true;
-        }
-        if ($city !== null && $city !== '' && $this->city === null) {
-            $this->city = $city;
-            $changed = true;
-        }
-
-        return $changed;
-    }
-
-    /** The email given with an order, taken only when we had none and nobody else holds it. */
-    public function learnEmail(?string $email, bool $taken): bool
-    {
-        if ($email === null || $this->email !== null || $taken) {
-            return false;
-        }
-        $this->email = $email;
-        $this->changed();
-
-        return true;
-    }
-
     public function canReceiveWhatsAppMarketing(): bool
     {
         return $this->consent === WhatsAppConsent::GRANTED;
     }
 
+    /** Only once, and never after a refusal or a STOP. */
+    public function canBeAskedForWhatsApp(): bool
+    {
+        return $this->consent === WhatsAppConsent::UNKNOWN || $this->consent === WhatsAppConsent::REQUESTED;
+    }
+
+    public function requestWhatsAppConsent(\DateTimeImmutable $at): void
+    {
+        if (!$this->canBeAskedForWhatsApp()) {
+            throw new SalesError('this customer cannot be asked again', 'CONSENT_NOT_ASKABLE', ['state' => $this->consent->value]);
+        }
+        [$this->consent, $this->consentAt, $this->consentSource] = [WhatsAppConsent::REQUESTED, $at, null];
+        $this->changed();
+    }
+
     /**
-     * Yes: ticked on the payment page, answered on WhatsApp, or recorded by the shop. A customer who stopped
-     * or declined is only brought back by their own act, not by a shop.
+     * Yes: ticked on the payment page, answered on WhatsApp, or recorded by the shop. A customer who stopped or declined is only
+     * brought back by their own act (checkout or reply), not by a shop.
      */
     public function agreeWhatsApp(ConsentSource $source, \DateTimeImmutable $at): bool
     {
         if ($this->consent === WhatsAppConsent::GRANTED) {
             return false;
         }
-        if ($source === ConsentSource::SHOP && in_array($this->consent, [WhatsAppConsent::DECLINED, WhatsAppConsent::WITHDRAWN], true)) {
-            throw new ConsentRefused('the customer refused or stopped: they must opt in themselves');
+        if ($source === ConsentSource::SHOP && ($this->consent === WhatsAppConsent::DECLINED || $this->consent === WhatsAppConsent::WITHDRAWN)) {
+            throw new SalesError('the customer refused or stopped: they must opt in themselves', 'CONSENT_REFUSED');
         }
         [$this->consent, $this->consentAt, $this->consentSource] = [WhatsAppConsent::GRANTED, $at, $source];
         $this->changed();
@@ -168,7 +147,7 @@ final class Customer extends AggregateRoot
         return true;
     }
 
-    /** No, or STOP (any time): recorded, so nobody asks or messages them again. */
+    /** No (to the opt-in message) or STOP (any time): recorded, so nobody asks or messages them again. */
     public function refuseWhatsApp(\DateTimeImmutable $at, bool $stop = false): bool
     {
         $target = $stop || $this->canReceiveWhatsAppMarketing() ? WhatsAppConsent::WITHDRAWN : WhatsAppConsent::DECLINED;
@@ -189,71 +168,47 @@ final class Customer extends AggregateRoot
         $this->lastPurchaseAt = $at;
     }
 
+    /** `@awa.k ` -> `awa.k`; empty -> null. */
     public static function cleanHandle(?string $value): ?string
     {
         $text = trim((string) $value);
         if (str_starts_with($text, '@')) {
             $text = substr($text, 1);
         }
-        $text = mb_substr($text, 0, 200);
+        $text = mb_substr($text, 0, self::HANDLE_MAX);
 
         return $text === '' ? null : $text;
     }
 
     /** @param array<string, string|null> $socials */
-    private function setDetails(string $name, ?string $email, array $socials, ?string $notes): void
+    private function set(string $name, ?string $email, array $socials, ?string $notes): void
     {
         $name = trim($name);
-        if ($name === '' || mb_strlen($name) > 120) {
-            throw new InvalidValue('the customer needs a name (1 to 120 characters)', 'name');
+        if ($name === '' || mb_strlen($name) > self::NAME_MAX) {
+            throw SalesError::field('the customer needs a name (1 to 120 characters)', 'INVALID_NAME', 'name');
         }
-        $email = $email === null ? null : strtolower(trim($email));
-        if ($email === '') {
-            $email = null;
-        }
-        if ($email !== null && (mb_strlen($email) > 200 || filter_var($email, FILTER_VALIDATE_EMAIL) === false)) {
-            throw new InvalidValue('invalid email address', 'email');
+        $email = trim((string) $email);
+        if ($email !== '' && (!str_contains($email, '@') || mb_strlen($email) > 200)) {
+            throw SalesError::field('invalid email address', 'INVALID_EMAIL', 'email');
         }
         $clean = [];
         foreach ($socials as $channel => $handle) {
-            if (!in_array($channel, self::SOCIAL_CHANNELS, true)) {
-                throw new InvalidValue("{$channel} is not a social network", 'socials');
+            $known = Channel::tryFrom((string) $channel);
+            if ($known === null || !$known->social()) {
+                throw SalesError::field("{$channel} is not a social network", 'INVALID_SOCIAL_CHANNEL', 'socials');
             }
             if (($cleaned = self::cleanHandle($handle)) !== null) {
-                $clean[$channel] = $cleaned;
+                $clean[$known->value] = $cleaned;
             }
         }
-        $notes = $notes === null ? null : mb_substr(trim($notes), 0, 2000);
-        [$this->name, $this->email, $this->socials, $this->notes] = [$name, $email, $clean, $notes === '' ? null : $notes];
+        $notes = mb_substr(trim((string) $notes), 0, self::NOTES_MAX);
+        [$this->name, $this->email, $this->socials, $this->notes] = [$name, $email === '' ? null : strtolower($email), $clean, $notes === '' ? null : $notes];
     }
 
-    private function changed(bool $bump = true): void
+    private function changed(): void
     {
-        if ($bump) {
-            ++$this->version;
-        }
-        $this->record(new CustomerChanged($this->id, $this->shopId, $this->phone, $this->name, $this->socials));
-    }
-
-    /** @return array<string, mixed> */
-    public function toArray(): array
-    {
-        return [
-            'id' => $this->id,
-            'phone' => $this->phone,
-            'name' => $this->name,
-            'email' => $this->email,
-            'country' => $this->country,
-            'city' => $this->city,
-            'socials' => (object) $this->socials,
-            'notes' => $this->notes,
-            'whatsapp_consent' => ['state' => $this->consent->value, 'at' => $this->consentAt?->format(\DATE_ATOM), 'source' => $this->consentSource?->value],
-            'orders_count' => $this->ordersCount,
-            'total_spent' => $this->totalSpent?->toArray(),
-            'first_purchase_at' => $this->firstPurchaseAt?->format(\DATE_ATOM),
-            'last_purchase_at' => $this->lastPurchaseAt?->format(\DATE_ATOM),
-            'created_at' => $this->createdAt->format(\DATE_ATOM),
-            'version' => $this->version,
-        ];
+        $this->record(new SalesEvent(SalesEvent::CUSTOMER_CHANGED, $this->id, $this->shopId, [
+            'phone' => $this->phone, 'name' => $this->name, 'socials' => (object) $this->socials,
+        ], $this->version + 1));
     }
 }

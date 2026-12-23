@@ -5,24 +5,33 @@ declare(strict_types=1);
 namespace Gnango\Sales\Infrastructure;
 
 use Gnango\Kernel\Error\AlreadyExists;
+use Gnango\Kernel\Error\VersionConflict;
 use Gnango\Sales\Application\CustomerRepository;
 use Gnango\Sales\Domain\Customer;
+use Gnango\Sales\Domain\WhatsAppConsent;
 
 final class InMemoryCustomerRepository implements CustomerRepository
 {
     /** @var array<string, Customer> */
     private array $customers = [];
+    /** @var array<string, int> the version stored, by id */
+    private array $stored = [];
 
     public function add(Customer $customer): void
     {
         $this->check($customer);
         $this->customers[$customer->id] = $customer;
+        $this->stored[$customer->id] = $customer->version;
     }
 
-    public function update(Customer $customer): void
+    public function save(Customer $customer): void
     {
+        if (($this->stored[$customer->id] ?? null) !== $customer->version) {
+            throw new VersionConflict('the customer was modified by someone else');
+        }
         $this->check($customer);
         $this->customers[$customer->id] = $customer;
+        $this->stored[$customer->id] = ++$customer->version;
     }
 
     public function get(string $shopId, string $id, bool $lock = false): ?Customer
@@ -59,13 +68,44 @@ final class InMemoryCustomerRepository implements CustomerRepository
         return array_filter($this->customers, static fn (Customer $c): bool => $c->shopId === $shopId && in_array($c->id, $ids, true));
     }
 
-    public function list(string $shopId, ?string $search, int $limit): array
+    public function search(string $shopId, ?string $q, ?string $after, int $limit): array
     {
-        $mine = array_values(array_filter($this->customers, static fn (Customer $c): bool => $c->shopId === $shopId
-            && ($search === null || stripos($c->name.' '.$c->phone.' '.($c->email ?? ''), $search) !== false)));
-        usort($mine, static fn (Customer $a, Customer $b): int => $b->id <=> $a->id);
+        return $this->find(static fn (Customer $c): bool => $c->shopId === $shopId, $q, $after, $limit);
+    }
 
-        return array_slice($mine, 0, $limit);
+    public function withWhatsAppConsent(string $shopId, int $limit): array
+    {
+        return $this->find(static fn (Customer $c): bool => $c->shopId === $shopId && $c->consent === WhatsAppConsent::GRANTED, null, null, $limit);
+    }
+
+    public function anyById(string $id): ?Customer
+    {
+        return $this->customers[$id] ?? null;
+    }
+
+    public function samePerson(string $phone): array
+    {
+        return array_values(array_filter($this->customers, static fn (Customer $c): bool => $c->phone === $phone));
+    }
+
+    public function searchAll(?string $q, ?string $after, int $limit): array
+    {
+        return $this->find(static fn (Customer $c): bool => true, $q, $after, $limit);
+    }
+
+    /**
+     * @param callable(Customer): bool $scope
+     *
+     * @return list<Customer>
+     */
+    private function find(callable $scope, ?string $q, ?string $after, int $limit): array
+    {
+        $found = array_values(array_filter($this->customers, static fn (Customer $c): bool => $scope($c)
+            && ($q === null || $q === '' || stripos($c->name.' '.$c->phone.' '.json_encode($c->socials), str_replace(['%', '_'], '', $q)) !== false)
+            && ($after === null || $c->id < $after)));
+        usort($found, static fn (Customer $a, Customer $b): int => $b->id <=> $a->id);
+
+        return array_slice($found, 0, $limit);
     }
 
     private function check(Customer $customer): void

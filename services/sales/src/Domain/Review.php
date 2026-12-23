@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Gnango\Sales\Domain;
 
-use Gnango\Kernel\Error\InvalidValue;
 use Gnango\Kernel\Error\NotFound;
 use Gnango\Kernel\Id\Ids;
 
@@ -28,8 +27,8 @@ final class Review
 
     public static function write(Order $order, string $productId, int $rating, ?string $comment, \DateTimeImmutable $now): self
     {
-        if (!in_array($order->status(), [OrderStatus::PAID, OrderStatus::SHIPPED], true)) {
-            throw new InvalidOrderState("only a paid order can be reviewed (the order is {$order->status()->value})");
+        if ($order->status !== OrderStatus::PAID) {
+            throw new SalesError('only a paid order can be reviewed', 'ORDER_NOT_PAID');
         }
         $known = $productId === $order->shopId || array_filter($order->lines, static fn (OrderLine $l): bool => $l->productId === $productId) !== [];
         if (!$known) {
@@ -55,7 +54,7 @@ final class Review
     {
         $parts = preg_split('/\s+/', trim($name), -1, PREG_SPLIT_NO_EMPTY) ?: [];
         if ($parts === []) {
-            return '-';
+            return '—';
         }
 
         return count($parts) === 1 ? mb_substr($parts[0], 0, 30) : mb_substr($parts[0], 0, 30).' '.mb_strtoupper(mb_substr($parts[count($parts) - 1], 0, 1)).'.';
@@ -64,28 +63,13 @@ final class Review
     private static function check(int $rating, ?string $comment): ?string
     {
         if ($rating < 1 || $rating > 5) {
-            throw new InvalidValue('the rating is from 1 to 5', 'rating');
+            throw SalesError::field('the rating is from 1 to 5', 'INVALID_RATING', 'rating');
         }
-        $text = $comment === null ? null : trim($comment);
-        if ($text !== null && mb_strlen($text) > self::COMMENT_MAX) {
-            throw new InvalidValue('the comment is at most '.self::COMMENT_MAX.' characters', 'comment');
+        $text = trim((string) $comment);
+        if (mb_strlen($text) > self::COMMENT_MAX) {
+            throw SalesError::field('the comment is at most '.self::COMMENT_MAX.' characters', 'COMMENT_TOO_LONG', 'comment');
         }
 
         return $text === '' ? null : $text;
-    }
-
-    /** @return array<string, mixed> */
-    public function toArray(): array
-    {
-        return [
-            'id' => $this->id,
-            'product_id' => $this->isShopReview() ? null : $this->productId,
-            'order_id' => $this->orderId,
-            'author' => $this->author,
-            'rating' => $this->rating,
-            'comment' => $this->comment,
-            'hidden' => $this->hidden,
-            'created_at' => $this->createdAt->format(\DATE_ATOM),
-        ];
     }
 }

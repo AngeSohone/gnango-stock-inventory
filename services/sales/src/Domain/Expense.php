@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Gnango\Sales\Domain;
 
-use Gnango\Kernel\Error\InvalidValue;
 use Gnango\Kernel\Id\Ids;
 use Gnango\Kernel\Money\Money;
 
@@ -18,31 +17,17 @@ final readonly class Expense
         public ExpenseCategory $category,
         public string $label,
         public Money $amount,
-        public ?string $createdBy,
-        public \DateTimeImmutable $createdAt,
+        public ?string $createdBy = null,
     ) {
     }
 
-    public static function record(string $shopId, \DateTimeImmutable $spentOn, ExpenseCategory $category, string $label, Money $amount, ?string $by, \DateTimeImmutable $now): self
+    public static function record(string $shopId, \DateTimeImmutable $spentOn, ExpenseCategory $category, string $label, Money $amount, string $by): self
     {
         if ($amount->amount <= 0) {
-            throw new InvalidValue('the amount of a charge must be positive', 'amount');
+            throw SalesError::field('the amount of a charge must be positive', 'INVALID_EXPENSE', 'amount_minor');
         }
         $label = mb_substr(trim($label), 0, 120);
 
-        return new self(Ids::new(), $shopId, $spentOn->setTime(0, 0), $category, $label === '' ? $category->value : $label, $amount, $by, $now);
-    }
-
-    /** @return array<string, mixed> */
-    public function toArray(): array
-    {
-        return [
-            'id' => $this->id,
-            'spent_on' => $this->spentOn->format('Y-m-d'),
-            'category' => $this->category->value,
-            'label' => $this->label,
-            'amount' => $this->amount->toArray(),
-            'created_at' => $this->createdAt->format(\DATE_ATOM),
-        ];
+        return new self(Ids::new(), $shopId, $spentOn->setTime(0, 0), $category, $label === '' ? $category->value : $label, $amount, $by);
     }
 }

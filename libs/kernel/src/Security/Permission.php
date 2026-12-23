@@ -28,9 +28,8 @@ enum Permission: string
     case CAMPAIGNS_PUBLISH = 'marketing.campaigns.publish'; // public posts and campaigns speak for the shop: the owner only
     case CHANNELS_MANAGE = 'marketing.channels.manage'; // link the shop's catalogues, TikTok Shop and Page: the owner only
     case SALES_READ = 'sales.orders.read';
-    case SALES_WRITE = 'sales.orders.write';
-    case COSTS_READ = 'sales.costs.read'; // charges, profit: the owner's eyes only
+    case SALE_CREATE = 'sales.sale.create'; // a sale in the shop (counter, checkout)
+    case ORDERS_MANAGE = 'sales.orders.manage'; // confirm a payment, cancel, courier, shipment, review moderation
     case CUSTOMERS_READ = 'sales.customers.read';
     case CUSTOMERS_WRITE = 'sales.customers.write';
-    case SALES_MANAGE = 'sales.manage'; // settings, confirming a payment, refunding: the owner only
 }

@@ -27,10 +27,17 @@ final class InMemoryExpenseRepository implements ExpenseRepository
         return true;
     }
 
+    public function get(string $shopId, string $id): ?Expense
+    {
+        $e = $this->expenses[$id] ?? null;
+
+        return $e !== null && $e->shopId === $shopId ? $e : null;
+    }
+
     public function between(string $shopId, \DateTimeImmutable $from, \DateTimeImmutable $to, int $limit): array
     {
         $mine = array_values(array_filter($this->expenses, static fn (Expense $e): bool => $e->shopId === $shopId && $e->spentOn >= $from && $e->spentOn < $to));
-        usort($mine, static fn (Expense $a, Expense $b): int => [$a->spentOn, $a->id] <=> [$b->spentOn, $b->id]);
+        usort($mine, static fn (Expense $a, Expense $b): int => [$b->spentOn, $b->id] <=> [$a->spentOn, $a->id]);
 
         return array_slice($mine, 0, $limit);
     }

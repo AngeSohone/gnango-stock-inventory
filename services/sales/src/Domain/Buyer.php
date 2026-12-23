@@ -4,37 +4,24 @@ declare(strict_types=1);
 
 namespace Gnango\Sales\Domain;
 
-use Gnango\Kernel\Error\InvalidValue;
-
-/** Who ordered, as they were at the time. */
+/** Who ordered, as they were at the time (the customer book may change later). */
 final readonly class Buyer
 {
-    public function __construct(public string $name, public string $phone, public ?string $email = null, public ?string $handle = null)
+    public function __construct(public string $customerId, public string $name, public string $phone, public ?string $socialHandle = null, public ?string $email = null)
     {
-    }
-
-    public static function of(string $name, string $phone, ?string $email = null, ?string $handle = null): self
-    {
-        $name = trim($name);
-        if ($name === '' || mb_strlen($name) > 120) {
-            throw new InvalidValue('the buyer name has 1 to 120 characters', 'buyer.name');
-        }
-        $phone = Phone::e164($phone, 'buyer.phone');
-        $email = $email === null ? null : strtolower(trim($email));
-        if ($email === '') {
-            $email = null;
-        }
-        if ($email !== null && (mb_strlen($email) > 200 || filter_var($email, FILTER_VALIDATE_EMAIL) === false)) {
-            throw new InvalidValue('invalid email address', 'buyer.email');
-        }
-        $handle = $handle === null ? null : mb_substr(trim($handle), 0, 200);
-
-        return new self($name, $phone, $email, $handle === '' ? null : $handle);
     }
 
     /** @return array<string, string|null> */
     public function toArray(): array
     {
-        return ['name' => $this->name, 'phone' => $this->phone, 'email' => $this->email, 'handle' => $this->handle];
+        return ['customer_id' => $this->customerId, 'name' => $this->name, 'phone' => $this->phone, 'social_handle' => $this->socialHandle, 'email' => $this->email];
+    }
+
+    /** @param array<string, mixed> $row */
+    public static function fromArray(array $row): self
+    {
+        $text = static fn (string $key): ?string => isset($row[$key]) && is_string($row[$key]) ? $row[$key] : null;
+
+        return new self($text('customer_id') ?? '', $text('name') ?? '', $text('phone') ?? '', $text('social_handle'), $text('email'));
     }
 }

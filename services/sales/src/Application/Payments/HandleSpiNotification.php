@@ -7,7 +7,7 @@ namespace Gnango\Sales\Application\Payments;
 use Gnango\Kernel\Error\NotFound;
 use Gnango\Kernel\Persistence\UnitOfWork;
 use Gnango\Sales\Application\PaymentRepository;
-use Gnango\Sales\Application\ProfileRepository;
+use Gnango\Sales\Application\ShopRepository;
 use Gnango\Sales\Domain\PayerInfo;
 use Gnango\Sales\Domain\PaymentMethod;
 use Gnango\Sales\Infrastructure\Payments\SpiGateway;
@@ -16,7 +16,7 @@ use Gnango\Sales\Infrastructure\Payments\SpiNotification;
 /** The SPI participant's notification -> the payment's outcome. Already authenticated; checked against what Gnango created (provider id, beneficiary, amount, currency), otherwise ignored. */
 final readonly class HandleSpiNotification
 {
-    public function __construct(private PaymentRepository $payments, private ProfileRepository $profiles, private ConfirmPayment $confirm, private UnitOfWork $unitOfWork)
+    public function __construct(private PaymentRepository $payments, private ShopRepository $profiles, private ConfirmPayment $confirm, private UnitOfWork $unitOfWork)
     {
     }
 
@@ -30,7 +30,7 @@ final readonly class HandleSpiNotification
         }
         [$shopId, $paymentId] = $ids;
         [$payment, $shop] = $this->unitOfWork->transactional($shopId, fn (): array => [$this->payments->get($shopId, $paymentId), $this->profiles->get($shopId)]);
-        if ($payment === null || $payment->method !== PaymentMethod::SPI || $payment->providerRef() !== $note['provider_ref']) {
+        if ($payment === null || $payment->method !== PaymentMethod::SPI || $payment->providerRef !== $note['provider_ref']) {
             return 'ignored';
         }
         if ($shop === null || $shop->spiMerchantId === null || $note['beneficiary'] !== $shop->spiMerchantId) {

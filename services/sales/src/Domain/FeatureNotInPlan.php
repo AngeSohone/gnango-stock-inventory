@@ -6,7 +6,7 @@ namespace Gnango\Sales\Domain;
 
 use Gnango\Kernel\Error\DomainError;
 
-/** The shop's plan does not include this feature (the Business plan has the analysis and the charges). */
+/** The shop's plan does not include this option (the analysis belongs to the Business plan). */
 final class FeatureNotInPlan extends DomainError
 {
     public function __construct(string $message, private readonly string $feature)
@@ -21,7 +21,7 @@ final class FeatureNotInPlan extends DomainError
 
     public function status(): int
     {
-        return 402;
+        return 403;
     }
 
     public function details(): array

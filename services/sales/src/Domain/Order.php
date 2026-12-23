@@ -4,55 +4,72 @@ declare(strict_types=1);
 
 namespace Gnango\Sales\Domain;
 
-use Gnango\Kernel\Error\InvalidValue;
 use Gnango\Kernel\Event\AggregateRoot;
 use Gnango\Kernel\Id\Ids;
 use Gnango\Kernel\Money\Currency;
 use Gnango\Kernel\Money\Money;
 
 /**
- * A sale. created -> paid -> shipped, and paid or shipped -> refunded. Lines keep the price, VAT and label of
- * the moment: a later price change never rewrites a past order.
+ * An order of a shop, online (waiting for its stock, then for its payment) or taken in the shop (paid at once). A paid order always
+ * becomes a sale with a numbered receipt. Money in minor units; the version is the one read, the repository adds one when it saves.
  */
 final class Order extends AggregateRoot
 {
+    public const PAYMENT_WINDOW = 'PT20M'; // an online order not paid in time gives its units back
+    public const PAY_ON_DELIVERY_WINDOW = 'PT24H'; // the units stay held until the courier delivers and is paid
+    public const MANUAL_HOLD = 'PT48H'; // the units wait this long for a transfer, once the customer chose it
     public const MAX_LINES = 50;
     public const MAX_QUANTITY = 999;
+    private const LANGUAGES = ['fr', 'en'];
 
-    /** @param list<OrderLine> $lines */
-    private function __construct(
+    /**
+     * @param list<OrderLine>            $lines
+     * @param list<array<string, mixed>> $shortages
+     */
+    public function __construct(
         public readonly string $id,
         public readonly string $shopId,
-        public readonly string $number,
-        public readonly string $token,
+        public readonly string $number, // C-000042, per shop
         public readonly Channel $channel,
         public readonly Buyer $buyer,
         public readonly array $lines,
         public readonly Currency $currency,
         public readonly \DateTimeImmutable $createdAt,
-        public readonly ?string $createdBy,
-        public readonly ?string $customerId,
-        public readonly ?string $note,
-        public readonly ?DeliveryAddress $delivery,
-        public readonly ?Money $deliveryFee,
-        public readonly DeliveryOption $deliveryOption,
-        public readonly int $deliveryTaxBp,
-        private OrderStatus $status,
-        private ?PaymentMethod $method,
-        private ?string $receiptNumber,
-        private ?\DateTimeImmutable $paidAt,
-        private ?string $carrier,
-        private ?string $trackingCode,
-        private ?string $trackingUrl,
-        private ?\DateTimeImmutable $shippedAt,
-        private ?\DateTimeImmutable $refundedAt,
-        private ?string $refundReason,
-        private int $version,
+        public OrderStatus $status = OrderStatus::PLACED,
+        public readonly string $token = '',
+        public ?\DateTimeImmutable $expiresAt = null,
+        public readonly ?string $campaignId = null,
+        public readonly ?string $createdBy = null, // the vendor, for sales in the shop
+        public readonly ?string $note = null,
+        public ?\DateTimeImmutable $paidAt = null,
+        public ?string $closedReason = null,
+        public array $shortages = [],
+        public readonly ?DeliveryAddress $delivery = null,
+        public readonly ?Money $deliveryFee = null,
+        public readonly DeliveryOption $deliveryOption = DeliveryOption::STANDARD,
+        public readonly int $deliveryTaxBp = 0,
+        public readonly bool $payOnDelivery = false,
+        public readonly ?string $courierToken = null,
+        public ?string $courierPhone = null,
+        public ?int $courierFee = null,
+        public ?\DateTimeImmutable $courierSettledAt = null,
+        public readonly string $language = 'fr',
+        public ?string $carrier = null,
+        public ?string $trackingCode = null,
+        public ?string $trackingUrl = null,
+        public ?\DateTimeImmutable $shippedAt = null,
+        public ?\DateTimeImmutable $deliveredAt = null,
+        public ?\DateTimeImmutable $reviewInvitedAt = null,
+        public int $version = 1,
     ) {
     }
 
-    /** @param list<OrderLine> $lines */
-    public static function create(
+    /**
+     * An online order: inventory is asked to hold the units. Paid on delivery: the hold lasts a day and a courier link is made.
+     *
+     * @param list<OrderLine> $lines
+     */
+    public static function place(
         string $shopId,
         string $number,
         Channel $channel,
@@ -60,138 +77,66 @@ final class Order extends AggregateRoot
         array $lines,
         Currency $currency,
         \DateTimeImmutable $now,
+        ?string $campaignId = null,
         ?string $createdBy = null,
         ?string $note = null,
         ?DeliveryAddress $delivery = null,
         ?Money $deliveryFee = null,
         DeliveryOption $deliveryOption = DeliveryOption::STANDARD,
         int $deliveryTaxBp = 0,
-        ?string $customerId = null,
+        bool $payOnDelivery = false,
+        ?string $courierPhone = null,
+        ?int $courierFee = null,
+        string $language = 'fr',
     ): self {
-        if ($lines === [] || count($lines) > self::MAX_LINES) {
-            throw new InvalidValue('an order has 1 to '.self::MAX_LINES.' lines', 'lines');
-        }
-        $variants = array_map(static fn (OrderLine $l): string => $l->variantId, $lines);
-        if (count($variants) !== count(array_unique($variants))) {
-            throw new InvalidValue('a variant appears twice: add up its quantity', 'lines');
-        }
-        foreach ($lines as $line) {
-            if ($line->quantity < 1 || $line->quantity > self::MAX_QUANTITY) {
-                throw new InvalidValue('a quantity is between 1 and '.self::MAX_QUANTITY, 'quantity');
+        self::checkLines($lines, $currency);
+        $window = self::PAYMENT_WINDOW;
+        if ($payOnDelivery) {
+            if ($delivery === null) {
+                throw new SalesError('payment on delivery needs a delivery address', 'DELIVERY_REQUIRED');
             }
-            if ($line->unitPrice->currency !== $currency) {
-                throw new InvalidValue('every line is priced in the shop currency', 'lines');
-            }
+            $window = self::PAY_ON_DELIVERY_WINDOW;
         }
-        if ($deliveryFee !== null && $deliveryFee->currency !== $currency) {
-            throw new InvalidValue('the delivery fee is in the shop currency', 'delivery_fee');
-        }
-        $note = $note === null ? null : mb_substr(trim($note), 0, 500);
+        $note = mb_substr(trim((string) $note), 0, 500);
         $order = new self(
-            Ids::new(), $shopId, $number, rtrim(strtr(base64_encode(random_bytes(18)), '+/', '-_'), '='), $channel, $buyer, $lines, $currency, $now,
-            $createdBy, $customerId, $note === '' ? null : $note, $delivery, $deliveryFee, $deliveryOption, $deliveryTaxBp,
-            OrderStatus::CREATED, null, null, null, null, null, null, null, null, null, 1,
+            Ids::new(), $shopId, $number, $channel, $buyer, $lines, $currency, $now,
+            token: self::publicToken(), expiresAt: $now->add(new \DateInterval($window)), campaignId: $campaignId, createdBy: $createdBy,
+            note: $note === '' ? null : $note, delivery: $delivery, deliveryFee: $deliveryFee, deliveryOption: $deliveryOption,
+            deliveryTaxBp: $deliveryTaxBp, payOnDelivery: $payOnDelivery, courierToken: $payOnDelivery ? self::publicToken() : null,
+            language: in_array($language, self::LANGUAGES, true) ? $language : 'fr',
         );
-        $total = $order->total();
-        $order->record(new OrderCreated($order->id, $shopId, $number, $channel->value, $total->amount, $currency->value));
+        if ($courierPhone !== null && $courierFee !== null) {
+            $order->assignCourier($courierPhone, $courierFee);
+        }
+        $order->record(new SalesEvent(SalesEvent::ORDER_PLACED, $order->id, $shopId, [
+            'number' => $number,
+            'channel' => $channel->value,
+            'expires_at' => $order->expiresAt?->format(\DATE_ATOM) ?? '',
+            'lines' => array_map(static fn (OrderLine $l): array => $l->asEvent(), $lines),
+        ]));
 
         return $order;
     }
 
     /**
-     * Rebuilds a stored order: no validation and no event.
+     * Recorded by a vendor and paid at once (cash, mobile money received by the shop).
      *
      * @param list<OrderLine> $lines
      */
-    public static function restore(
-        string $id,
-        string $shopId,
-        string $number,
-        string $token,
-        Channel $channel,
-        Buyer $buyer,
-        array $lines,
-        Currency $currency,
-        \DateTimeImmutable $createdAt,
-        ?string $createdBy,
-        ?string $customerId,
-        ?string $note,
-        ?DeliveryAddress $delivery,
-        ?Money $deliveryFee,
-        DeliveryOption $deliveryOption,
-        int $deliveryTaxBp,
-        OrderStatus $status,
-        ?PaymentMethod $method,
-        ?string $receiptNumber,
-        ?\DateTimeImmutable $paidAt,
-        ?string $carrier,
-        ?string $trackingCode,
-        ?string $trackingUrl,
-        ?\DateTimeImmutable $shippedAt,
-        ?\DateTimeImmutable $refundedAt,
-        ?string $refundReason,
-        int $version,
-    ): self {
-        return new self(
-            $id, $shopId, $number, $token, $channel, $buyer, $lines, $currency, $createdAt, $createdBy, $customerId, $note, $delivery, $deliveryFee,
-            $deliveryOption, $deliveryTaxBp, $status, $method, $receiptNumber, $paidAt, $carrier, $trackingCode, $trackingUrl,
-            $shippedAt, $refundedAt, $refundReason, $version,
-        );
+    public static function inShop(string $shopId, string $number, Channel $channel, Buyer $buyer, array $lines, Currency $currency, \DateTimeImmutable $now, string $vendorId, ?string $note = null): self
+    {
+        self::checkLines($lines, $currency);
+        $note = mb_substr(trim((string) $note), 0, 500);
+        $order = new self(Ids::new(), $shopId, $number, $channel, $buyer, $lines, $currency, $now, token: self::publicToken(), createdBy: $vendorId, note: $note === '' ? null : $note);
+        $order->markPaid($now);
+
+        return $order;
     }
 
-    public function status(): OrderStatus
+    /** Unguessable: order status and receipt pages are public to whoever has the link. */
+    public static function publicToken(): string
     {
-        return $this->status;
-    }
-
-    public function method(): ?PaymentMethod
-    {
-        return $this->method;
-    }
-
-    public function receiptNumber(): ?string
-    {
-        return $this->receiptNumber;
-    }
-
-    public function paidAt(): ?\DateTimeImmutable
-    {
-        return $this->paidAt;
-    }
-
-    public function carrier(): ?string
-    {
-        return $this->carrier;
-    }
-
-    public function trackingCode(): ?string
-    {
-        return $this->trackingCode;
-    }
-
-    public function trackingUrl(): ?string
-    {
-        return $this->trackingUrl;
-    }
-
-    public function shippedAt(): ?\DateTimeImmutable
-    {
-        return $this->shippedAt;
-    }
-
-    public function refundedAt(): ?\DateTimeImmutable
-    {
-        return $this->refundedAt;
-    }
-
-    public function refundReason(): ?string
-    {
-        return $this->refundReason;
-    }
-
-    public function version(): int
-    {
-        return $this->version;
+        return rtrim(strtr(base64_encode(random_bytes(18)), '+/', '-_'), '=');
     }
 
     public function subtotal(): Money
@@ -212,12 +157,15 @@ final class Order extends AggregateRoot
     /** The VAT included in the total (prices and delivery fee are tax-inclusive). */
     public function tax(): Money
     {
-        $tax = new Money(0, $this->currency);
+        $amount = 0;
         foreach ($this->lines as $line) {
-            $tax = $tax->plus($line->tax());
+            $amount += $line->tax()->amount;
+        }
+        if ($this->deliveryFee !== null) {
+            $amount += Rate::vatIncluded($this->deliveryFee->amount, $this->deliveryTaxBp);
         }
 
-        return $this->deliveryFee === null ? $tax : $tax->plus(OrderLine::vatIncluded($this->deliveryFee, $this->deliveryTaxBp));
+        return new Money($amount, $this->currency);
     }
 
     public function units(): int
@@ -225,127 +173,196 @@ final class Order extends AggregateRoot
         return array_sum(array_map(static fn (OrderLine $l): int => $l->quantity, $this->lines));
     }
 
-    /** The customer chose how to pay (before the money arrives). */
-    public function chooseMethod(PaymentMethod $method): void
+    /** Inventory holds the units until `$expiresAt` (an earlier deadline of the order stays). */
+    public function stockHeld(\DateTimeImmutable $expiresAt): void
     {
-        $this->mustBe([OrderStatus::CREATED], 'a paid order has its payment already');
-        $this->method = $method;
-        ++$this->version;
+        if ($this->status === OrderStatus::PLACED) {
+            $this->status = OrderStatus::AWAITING_PAYMENT;
+            $this->expiresAt = $this->expiresAt === null || $expiresAt < $this->expiresAt ? $expiresAt : $this->expiresAt;
+        }
     }
 
-    /** Money received: the order becomes a sale with a numbered receipt, and the stock can go out. */
-    public function markPaid(PaymentMethod $method, string $receiptNumber, \DateTimeImmutable $now): void
+    /** @param list<array<string, mixed>> $shortages */
+    public function stockRefused(array $shortages): void
     {
-        $this->mustBe([OrderStatus::CREATED], 'the order is already paid');
-        $this->status = OrderStatus::PAID;
-        $this->method = $method;
-        $this->receiptNumber = $receiptNumber;
-        $this->paidAt = $now;
-        ++$this->version;
-        $total = $this->total();
-        $this->record(new OrderPaid(
-            $this->id,
-            $this->shopId,
-            $this->number,
-            $this->channel->value,
-            $total->amount,
-            $this->currency->value,
-            $method->value,
-            $receiptNumber,
-            array_map(static fn (OrderLine $l): array => ['variant_id' => $l->variantId, 'sku' => $l->sku, 'quantity' => $l->quantity], $this->lines),
-        ));
+        if ($this->status === OrderStatus::PLACED) {
+            [$this->status, $this->shortages, $this->closedReason] = [OrderStatus::OUT_OF_STOCK, $shortages, 'out_of_stock'];
+        }
     }
 
-    /** The shop handed the order to a carrier. Returns false when nothing changed (a second click). */
-    public function ship(string $carrier, string $trackingCode, ?string $trackingUrl, \DateTimeImmutable $now): bool
+    /** The customer pays by transfer: the units wait longer. True when the deadline moved. */
+    public function extendHold(\DateTimeImmutable $until): bool
     {
-        if ($this->status === OrderStatus::SHIPPED) {
-            $same = [trim($carrier), trim($trackingCode), $trackingUrl === null || trim($trackingUrl) === '' ? null : trim($trackingUrl)] === [$this->carrier, $this->trackingCode, $this->trackingUrl];
-            if ($same) {
-                return false;
-            }
+        if ($this->status !== OrderStatus::AWAITING_PAYMENT || ($this->expiresAt !== null && $this->expiresAt >= $until)) {
+            return false;
         }
-        $this->mustBe([OrderStatus::PAID, OrderStatus::SHIPPED], 'only a paid order can be shipped');
-        if ($this->delivery === null) {
-            throw new InvalidValue('this order is not delivered', 'delivery');
-        }
-        $carrier = mb_substr(trim($carrier), 0, 60);
-        $trackingCode = mb_substr(trim($trackingCode), 0, 80);
-        $url = $trackingUrl === null || trim($trackingUrl) === '' ? null : trim($trackingUrl);
-        if ($carrier === '' || $trackingCode === '') {
-            throw new InvalidValue('give the carrier and the tracking code', 'carrier');
-        }
-        if ($url !== null && (!str_starts_with($url, 'https://') || mb_strlen($url) > 300 || str_contains($url, ' '))) {
-            throw new InvalidValue('the tracking link must be an https address', 'tracking_url');
-        }
-        $this->status = OrderStatus::SHIPPED;
-        [$this->carrier, $this->trackingCode, $this->trackingUrl, $this->shippedAt] = [$carrier, $trackingCode, $url, $now];
-        ++$this->version;
-        $this->record(new OrderShipped($this->id, $this->shopId, $this->number, $carrier, $trackingCode, $url));
+        $this->expiresAt = $until;
+        $this->record(new SalesEvent(SalesEvent::ORDER_HOLD_EXTENDED, $this->id, $this->shopId, ['expires_at' => $until->format(\DATE_ATOM)], $this->version + 1));
 
         return true;
     }
 
-    /** The sale is undone (returned goods, a mistake): the quantities come back to the stock. */
-    public function refund(string $reason, \DateTimeImmutable $now): void
+    public function canPay(\DateTimeImmutable $now): bool
     {
-        $this->mustBe([OrderStatus::PAID, OrderStatus::SHIPPED], 'only a paid or shipped order can be refunded');
-        $reason = mb_substr(trim($reason), 0, 200);
-        if ($reason === '') {
-            throw new InvalidValue('give the reason of the refund', 'reason');
-        }
-        $this->status = OrderStatus::REFUNDED;
-        $this->refundedAt = $now;
-        $this->refundReason = $reason;
-        ++$this->version;
-        $total = $this->total();
-        $this->record(new OrderRefunded(
-            $this->id,
-            $this->shopId,
-            $this->number,
-            $total->amount,
-            $this->currency->value,
-            $reason,
-            array_map(static fn (OrderLine $l): array => ['variant_id' => $l->variantId, 'sku' => $l->sku, 'quantity' => $l->quantity], $this->lines),
-        ));
+        return $this->status === OrderStatus::AWAITING_PAYMENT && !$this->isOverdue($now);
     }
 
-    /** @param list<OrderStatus> $allowed */
-    private function mustBe(array $allowed, string $message): void
+    public function isOverdue(\DateTimeImmutable $now): bool
     {
-        if (!in_array($this->status, $allowed, true)) {
-            throw new InvalidOrderState("{$message} (the order is {$this->status->value})");
-        }
+        return $this->status->open() && $this->expiresAt !== null && $now >= $this->expiresAt;
     }
 
-    /** @return array<string, mixed> */
-    public function toArray(): array
+    /**
+     * Money received. A paid order always becomes a sale, even if it expired or was cancelled in the meantime (the customer paid:
+     * the owner sees it and decides, e.g. a refund).
+     */
+    public function markPaid(\DateTimeImmutable $now): void
     {
-        return [
-            'id' => $this->id,
+        if ($this->status === OrderStatus::PAID) {
+            throw new InvalidOrderState('the order is already paid');
+        }
+        if ($this->status === OrderStatus::OUT_OF_STOCK) {
+            throw new InvalidOrderState('the order was refused: out of stock');
+        }
+        [$this->status, $this->paidAt, $this->closedReason] = [OrderStatus::PAID, $now, null];
+        $this->record(new SalesEvent(SalesEvent::ORDER_PAID, $this->id, $this->shopId, [
             'number' => $this->number,
-            'token' => $this->token,
-            'status' => $this->status->value,
             'channel' => $this->channel->value,
-            'customer_id' => $this->customerId,
-            'buyer' => $this->buyer->toArray(),
-            'lines' => array_map(static fn (OrderLine $l): array => $l->toArray(), $this->lines),
-            'subtotal' => $this->subtotal()->toArray(),
-            'delivery' => $this->delivery?->toArray(),
-            'delivery_option' => $this->delivery === null ? null : $this->deliveryOption->value,
-            'delivery_fee' => $this->deliveryFee?->toArray(),
-            'tax' => $this->tax()->toArray(),
+            'customer_id' => $this->buyer->customerId,
             'total' => $this->total()->toArray(),
-            'note' => $this->note,
-            'payment_method' => $this->method?->value,
-            'receipt_number' => $this->receiptNumber,
-            'created_at' => $this->createdAt->format(\DATE_ATOM),
-            'paid_at' => $this->paidAt?->format(\DATE_ATOM),
-            'shipped_at' => $this->shippedAt?->format(\DATE_ATOM),
-            'refunded_at' => $this->refundedAt?->format(\DATE_ATOM),
-            'refund_reason' => $this->refundReason,
-            'tracking' => $this->carrier === null ? null : ['carrier' => $this->carrier, 'code' => $this->trackingCode, 'url' => $this->trackingUrl],
-            'version' => $this->version,
-        ];
+            'lines' => array_map(static fn (OrderLine $l): array => $l->asEvent(), $this->lines),
+        ], $this->version + 1));
+    }
+
+    /** Who delivers and what they are paid, before the courier's link exists. */
+    public function assignCourier(string $phone, int $fee): void
+    {
+        if (!$this->payOnDelivery) {
+            throw new SalesError('only an order paid on delivery has a courier', 'COURIER_NOT_APPLICABLE');
+        }
+        if (!$this->status->open()) {
+            throw new InvalidOrderState("a {$this->status->value} order has no courier to change");
+        }
+        if ($fee < 0 || $fee > $this->total()->amount) {
+            throw new SalesError("the courier's amount cannot exceed the order total", 'INVALID_COURIER_FEE');
+        }
+        [$this->courierPhone, $this->courierFee] = [$phone, $fee];
+    }
+
+    /**
+     * The shop gave the carrier's tracking code (the customer is emailed). False when nothing changed, so a second click does not
+     * send the same email again.
+     */
+    public function ship(string $carrier, string $trackingCode, ?string $trackingUrl, \DateTimeImmutable $now): bool
+    {
+        if ($this->status !== OrderStatus::PAID) {
+            throw new InvalidOrderState('only a paid order can be shipped');
+        }
+        if ($this->delivery === null) {
+            throw new SalesError('this order is not delivered', 'NOT_DELIVERED');
+        }
+        $carrier = mb_substr(trim($carrier), 0, 60);
+        $code = mb_substr(trim($trackingCode), 0, 80);
+        $url = trim((string) $trackingUrl);
+        $url = $url === '' ? null : $url;
+        if ($carrier === '' || $code === '') {
+            throw new SalesError('give the carrier and the tracking code', 'TRACKING_REQUIRED');
+        }
+        if ($url !== null && (!str_starts_with($url, 'https://') || mb_strlen($url) > 300 || str_contains($url, ' '))) {
+            throw new SalesError('the tracking link must be an https address', 'INVALID_TRACKING_URL');
+        }
+        if ([$carrier, $code, $url] === [$this->carrier, $this->trackingCode, $this->trackingUrl]) {
+            return false;
+        }
+        [$this->carrier, $this->trackingCode, $this->trackingUrl, $this->shippedAt] = [$carrier, $code, $url, $now];
+        $this->record(new SalesEvent(SalesEvent::ORDER_SHIPPED, $this->id, $this->shopId, [
+            'number' => $this->number, 'carrier' => $carrier, 'tracking_code' => $code, 'tracking_url' => $url,
+        ], $this->version + 1));
+
+        return true;
+    }
+
+    /** The courier handed the order over. Only a paid order is delivered (cash is recorded as a payment first). False when already marked. */
+    public function deliver(\DateTimeImmutable $now): bool
+    {
+        if (!$this->payOnDelivery) {
+            throw new SalesError('only an order paid on delivery has a courier', 'COURIER_NOT_APPLICABLE');
+        }
+        if ($this->status !== OrderStatus::PAID) {
+            throw new InvalidOrderState('the order must be paid before it is delivered');
+        }
+        if ($this->deliveredAt !== null) {
+            return false;
+        }
+        $this->deliveredAt = $now;
+
+        return true;
+    }
+
+    public function courierLinkReady(): bool
+    {
+        return $this->courierToken !== null && $this->courierPhone !== null && $this->courierFee !== null;
+    }
+
+    /** The shop paid the courier (the customer's payment must have arrived). */
+    public function settleCourier(\DateTimeImmutable $now): void
+    {
+        if ($this->status !== OrderStatus::PAID) {
+            throw new InvalidOrderState('the courier is paid once the customer has paid');
+        }
+        if ($this->courierFee === null || $this->courierPhone === null) {
+            throw new SalesError('this order has no courier amount', 'COURIER_NOT_APPLICABLE');
+        }
+        if ($this->courierSettledAt !== null) {
+            throw new InvalidOrderState('the courier was already paid');
+        }
+        $this->courierSettledAt = $now;
+    }
+
+    public function cancel(string $reason = 'cancelled'): void
+    {
+        if (!$this->status->open()) {
+            throw new InvalidOrderState("a {$this->status->value} order cannot be cancelled");
+        }
+        $this->close(OrderStatus::CANCELLED, $reason);
+    }
+
+    public function expire(\DateTimeImmutable $now): void
+    {
+        if (!$this->isOverdue($now)) {
+            throw new InvalidOrderState('the order is not overdue');
+        }
+        $this->close(OrderStatus::EXPIRED, 'expired');
+    }
+
+    private function close(OrderStatus $status, string $reason): void
+    {
+        [$this->status, $this->closedReason] = [$status, mb_substr($reason, 0, 200)];
+        $this->record(new SalesEvent(SalesEvent::ORDER_CANCELLED, $this->id, $this->shopId, [
+            'number' => $this->number,
+            'reason' => $this->closedReason,
+            'lines' => array_map(static fn (OrderLine $l): array => $l->asEvent(), $this->lines),
+        ], $this->version + 1));
+    }
+
+    /** @param list<OrderLine> $lines */
+    private static function checkLines(array $lines, Currency $currency): void
+    {
+        if (count($lines) < 1 || count($lines) > self::MAX_LINES) {
+            throw new SalesError('an order has 1 to 50 lines', 'LINES_REQUIRED');
+        }
+        $seen = [];
+        foreach ($lines as $line) {
+            if ($line->quantity < 1 || $line->quantity > self::MAX_QUANTITY) {
+                throw new SalesError('quantities go from 1 to 999', 'INVALID_QUANTITY');
+            }
+            if ($line->unitPrice->currency !== $currency) {
+                throw new SalesError('every line is priced in the shop currency', 'INVALID_PRICE');
+            }
+            $seen[$line->variantId] = true;
+        }
+        if (count($seen) !== count($lines)) {
+            throw new SalesError('one line per product', 'DUPLICATE_LINE');
+        }
     }
 }

@@ -8,7 +8,7 @@ use Gnango\Kernel\Error\NotFound;
 use Gnango\Kernel\Id\Ids;
 use Gnango\Kernel\Persistence\UnitOfWork;
 use Gnango\Sales\Application\PaymentRepository;
-use Gnango\Sales\Application\ProfileRepository;
+use Gnango\Sales\Application\ShopRepository;
 use Gnango\Sales\Domain\PayerInfo;
 use Gnango\Sales\Domain\Payment;
 use Gnango\Sales\Domain\PaymentMethod;
@@ -19,7 +19,7 @@ final readonly class HandlePayPalEvent
 {
     private const FAILED = ['PAYMENT.CAPTURE.DENIED', 'PAYMENT.CAPTURE.DECLINED'];
 
-    public function __construct(private PaymentRepository $payments, private ProfileRepository $profiles, private ConfirmPayment $confirm, private PayPalApi $paypal, private UnitOfWork $unitOfWork)
+    public function __construct(private PaymentRepository $payments, private ShopRepository $profiles, private ConfirmPayment $confirm, private PayPalApi $paypal, private UnitOfWork $unitOfWork)
     {
     }
 
@@ -58,11 +58,11 @@ final readonly class HandlePayPalEvent
     private function approved(string $paypalOrder, array $unit): string
     {
         $found = $this->find($unit['custom_id'] ?? null);
-        if ($found === null || $paypalOrder === '' || $found[0]->providerRef() !== $paypalOrder) {
+        if ($found === null || $paypalOrder === '' || $found[0]->providerRef !== $paypalOrder) {
             return 'ignored';
         }
         [$payment, $shop] = $found;
-        $merchant = $shop->paypalMerchantId;
+        $merchant = $shop->paypalMerchantId();
         $payee = is_array($unit['payee'] ?? null) ? ($unit['payee']['merchant_id'] ?? null) : null;
         if ($merchant === null || $payee !== $merchant) {
             return 'ignored'; // not payable to the shop's own PayPal account

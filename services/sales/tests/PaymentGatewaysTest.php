@@ -39,7 +39,7 @@ final class PaymentGatewaysTest extends TestCase
 
     private function order(string $currency = 'XOF', int $price = 15000): Order
     {
-        return Order::create(self::SHOP, 'C-000007', Channel::WEB, Buyer::of('Awa', '+221770000000'), [new OrderLine('v1', 'WAX', 'Wax', 1, Money::of($price, $currency))], Currency::from($currency), $this->now);
+        return Order::place(self::SHOP, 'C-000007', Channel::WEB, new Buyer('0192e3a0-0000-7000-8000-0000000000f1', 'Awa', '+221770000000'), [new OrderLine('0192e3a0-0000-7000-8000-0000000000b1', null, 'Wax', 1, Money::of($price, $currency))], Currency::from($currency), $this->now);
     }
 
     private function payment(Order $order, PaymentMethod $method): Payment
@@ -123,7 +123,7 @@ final class PaymentGatewaysTest extends TestCase
         $gateway = new PayPalGateway($http, 'cid', 'secret', 'https://shop.example', 'WH-1', 'https://paypal.test', 'BN-1');
         $order = $this->order('EUR', 1250);
         $payment = $this->payment($order, PaymentMethod::PAYPAL_CHECKOUT);
-        $shop = new ShopProfile(self::SHOP, 'Boutique', Currency::EUR, paypalMerchantId: 'M123');
+        $shop = new ShopProfile(self::SHOP, 'Boutique', Currency::EUR, manualPayments: ['paypal_merchant_id' => 'M123']);
 
         $checkout = $gateway->start($payment, $order, $shop);
         self::assertSame(['PPO-1', 'https://paypal.example/approve'], [$checkout->providerRef, $checkout->checkoutUrl]);
@@ -141,7 +141,7 @@ final class PaymentGatewaysTest extends TestCase
         self::assertFalse((new PayPalGateway($http, 'cid', 'secret', 'https://shop.example'))->verifyWebhook([], []), 'no webhook id configured');
 
         $this->expectException(PaymentUnavailable::class); // PayPal has no CFA franc
-        $gateway->start($this->payment($this->order(), PaymentMethod::PAYPAL_CHECKOUT), $this->order(), new ShopProfile(self::SHOP, 'Boutique', Currency::XOF, paypalMerchantId: 'M123'));
+        $gateway->start($this->payment($this->order(), PaymentMethod::PAYPAL_CHECKOUT), $this->order(), new ShopProfile(self::SHOP, 'Boutique', Currency::XOF, manualPayments: ['paypal_merchant_id' => 'M123']));
     }
 
     public function testPayPalRefusingThePlatformCredentialsIsAProviderError(): void
@@ -149,7 +149,7 @@ final class PaymentGatewaysTest extends TestCase
         $gateway = new PayPalGateway(new MockHttpClient(new MockResponse('{"error":"invalid_client"}', ['http_code' => 401])), 'cid', 'bad', 'https://shop.example');
         $order = $this->order('EUR', 1000);
         $this->expectException(PaymentProviderError::class);
-        $gateway->start($this->payment($order, PaymentMethod::PAYPAL_CHECKOUT), $order, new ShopProfile(self::SHOP, 'B', Currency::EUR, paypalMerchantId: 'M1'));
+        $gateway->start($this->payment($order, PaymentMethod::PAYPAL_CHECKOUT), $order, new ShopProfile(self::SHOP, 'B', Currency::EUR, manualPayments: ['paypal_merchant_id' => 'M1']));
     }
 
     public function testSpiCreatesAPaymentRequestWithItsTokenCachedAndItsReferenceFindsThePayment(): void

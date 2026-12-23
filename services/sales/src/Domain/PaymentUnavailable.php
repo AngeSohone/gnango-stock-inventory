@@ -6,6 +6,7 @@ namespace Gnango\Sales\Domain;
 
 use Gnango\Kernel\Error\DomainError;
 
+/** The shop cannot take this payment (no provider, no approved account, not offered). */
 final class PaymentUnavailable extends DomainError
 {
     public function code(): string
@@ -15,6 +16,6 @@ final class PaymentUnavailable extends DomainError
 
     public function status(): int
     {
-        return 409;
+        return 422;
     }
 }

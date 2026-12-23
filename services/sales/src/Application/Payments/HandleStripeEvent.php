@@ -8,7 +8,7 @@ use Gnango\Kernel\Error\NotFound;
 use Gnango\Kernel\Id\Ids;
 use Gnango\Kernel\Persistence\UnitOfWork;
 use Gnango\Sales\Application\PaymentRepository;
-use Gnango\Sales\Application\ProfileRepository;
+use Gnango\Sales\Application\ShopRepository;
 use Gnango\Sales\Domain\PayerInfo;
 use Gnango\Sales\Domain\PaymentMethod;
 
@@ -22,7 +22,7 @@ final readonly class HandleStripeEvent
     private const PAID = ['checkout.session.completed', 'checkout.session.async_payment_succeeded'];
     private const FAILED = ['checkout.session.async_payment_failed', 'checkout.session.expired'];
 
-    public function __construct(private PaymentRepository $payments, private ProfileRepository $profiles, private ConfirmPayment $confirm, private UnitOfWork $unitOfWork)
+    public function __construct(private PaymentRepository $payments, private ShopRepository $profiles, private ConfirmPayment $confirm, private UnitOfWork $unitOfWork)
     {
     }
 
@@ -40,7 +40,7 @@ final readonly class HandleStripeEvent
         }
         [$shopId, $paymentId] = [$meta['shop_id'], $meta['payment_id']];
         [$payment, $shop] = $this->unitOfWork->transactional($shopId, fn (): array => [$this->payments->get($shopId, $paymentId), $this->profiles->get($shopId)]);
-        if ($payment === null || $payment->method !== PaymentMethod::CARD || $payment->providerRef() !== ($session['id'] ?? null)) {
+        if ($payment === null || $payment->method !== PaymentMethod::CARD || $payment->providerRef !== ($session['id'] ?? null)) {
             return 'ignored';
         }
         if ($shop === null || $shop->stripeAccountId === null || ($event['account'] ?? null) !== $shop->stripeAccountId) {

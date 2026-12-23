@@ -12,6 +12,8 @@ use Gnango\Sales\Domain\ExpenseCategory;
 
 final readonly class DbalExpenseRepository implements ExpenseRepository
 {
+    private const COLUMNS = 'id, shop_id, spent_on, category, label, amount, currency, created_by';
+
     public function __construct(private Connection $connection)
     {
     }
@@ -20,7 +22,7 @@ final readonly class DbalExpenseRepository implements ExpenseRepository
     {
         $this->connection->insert('expenses', [
             'id' => $e->id, 'shop_id' => $e->shopId, 'spent_on' => $e->spentOn->format('Y-m-d'), 'category' => $e->category->value, 'label' => $e->label,
-            'amount' => $e->amount->amount, 'currency' => $e->amount->currency->value, 'created_by' => $e->createdBy, 'created_at' => $e->createdAt->format('Y-m-d H:i:sP'),
+            'amount' => $e->amount->amount, 'currency' => $e->amount->currency->value, 'created_by' => $e->createdBy, 'created_at' => Rows::stamp(new \DateTimeImmutable()),
         ]);
     }
 
@@ -29,16 +31,29 @@ final readonly class DbalExpenseRepository implements ExpenseRepository
         return $this->connection->executeStatement('DELETE FROM expenses WHERE shop_id = ? AND id = ?', [$shopId, $id]) > 0;
     }
 
+    public function get(string $shopId, string $id): ?Expense
+    {
+        $row = $this->connection->fetchAssociative('SELECT '.self::COLUMNS.' FROM expenses WHERE shop_id = ? AND id = ?', [$shopId, $id]);
+
+        return $row === false ? null : $this->expense($row);
+    }
+
     public function between(string $shopId, \DateTimeImmutable $from, \DateTimeImmutable $to, int $limit): array
     {
         $rows = $this->connection->fetchAllAssociative(
-            'SELECT id, shop_id, spent_on, category, label, amount, currency, created_by, created_at FROM expenses WHERE shop_id = ? AND spent_on >= ? AND spent_on < ? ORDER BY spent_on, id LIMIT '.$limit,
+            'SELECT '.self::COLUMNS.' FROM expenses WHERE shop_id = ? AND spent_on >= ? AND spent_on < ? ORDER BY spent_on DESC, id DESC LIMIT '.$limit,
             [$shopId, $from->format('Y-m-d'), $to->format('Y-m-d')],
         );
 
-        return array_map(static fn (array $r): Expense => new Expense(
+        return array_map($this->expense(...), $rows);
+    }
+
+    /** @param array<string, mixed> $r */
+    private function expense(array $r): Expense
+    {
+        return new Expense(
             (string) $r['id'], (string) $r['shop_id'], new \DateTimeImmutable((string) $r['spent_on'].' 00:00:00'), ExpenseCategory::from((string) $r['category']), (string) $r['label'],
-            Money::of((int) $r['amount'], trim((string) $r['currency'])), $r['created_by'] === null ? null : (string) $r['created_by'], new \DateTimeImmutable((string) $r['created_at']),
-        ), $rows);
+            Money::of((int) $r['amount'], trim((string) $r['currency'])), $r['created_by'] === null ? null : (string) $r['created_by'],
+        );
     }
 }

@@ -4,13 +4,21 @@ declare(strict_types=1);
 
 namespace Gnango\Sales\Domain;
 
+use Gnango\Kernel\Money\Currency;
 use Gnango\Kernel\Money\Money;
 
+/** One article of an order, with the label, price and VAT rate of the moment. */
 final readonly class OrderLine
 {
-    /** @param int $taxBp the VAT included in the price, in basis points (1800 = 18 %), as it was when the order was taken */
-    public function __construct(public string $variantId, public string $sku, public string $label, public int $quantity, public Money $unitPrice, public int $taxBp = 0, public ?string $productId = null)
-    {
+    public function __construct(
+        public string $variantId,
+        public ?string $productId,
+        public string $label,
+        public int $quantity,
+        public Money $unitPrice,
+        public int $taxBp = 0,
+        public ?string $image = null,
+    ) {
     }
 
     public function total(): Money
@@ -18,21 +26,16 @@ final readonly class OrderLine
         return $this->unitPrice->times($this->quantity);
     }
 
+    /** The VAT inside this line's total. */
     public function tax(): Money
     {
-        return self::vatIncluded($this->total(), $this->taxBp);
+        return new Money(Rate::vatIncluded($this->total()->amount, $this->taxBp), $this->unitPrice->currency);
     }
 
-    /** The VAT inside a tax-inclusive amount (prices are shown with VAT): amount x rate / (100 + rate), half up. */
-    public static function vatIncluded(Money $amount, int $taxBp): Money
+    /** @return array{variant_id: string, quantity: int} what an event carries of a line */
+    public function asEvent(): array
     {
-        if ($taxBp <= 0 || $amount->amount <= 0) {
-            return new Money(0, $amount->currency);
-        }
-        $numerator = $amount->amount * $taxBp;
-        $denominator = 10000 + $taxBp;
-
-        return new Money(intdiv(2 * $numerator + $denominator, 2 * $denominator), $amount->currency);
+        return ['variant_id' => $this->variantId, 'quantity' => $this->quantity];
     }
 
     /** @return array<string, mixed> */
@@ -41,13 +44,27 @@ final readonly class OrderLine
         return [
             'variant_id' => $this->variantId,
             'product_id' => $this->productId,
-            'sku' => $this->sku,
             'label' => $this->label,
             'quantity' => $this->quantity,
             'unit_price' => $this->unitPrice->toArray(),
-            'total' => $this->total()->toArray(),
-            'tax' => $this->tax()->toArray(),
-            'tax_rate' => $this->taxBp / 100,
+            'tax_bp' => $this->taxBp,
+            'image' => $this->image,
         ];
+    }
+
+    /** @param array<string, mixed> $row */
+    public static function fromArray(array $row): self
+    {
+        $price = is_array($row['unit_price'] ?? null) ? $row['unit_price'] : [];
+
+        return new self(
+            (string) ($row['variant_id'] ?? ''),
+            is_string($row['product_id'] ?? null) ? $row['product_id'] : null,
+            (string) ($row['label'] ?? ''),
+            (int) ($row['quantity'] ?? 1),
+            new Money((int) ($price['amount'] ?? 0), Currency::from((string) ($price['currency'] ?? 'XOF'))),
+            (int) ($row['tax_bp'] ?? 0),
+            is_string($row['image'] ?? null) ? $row['image'] : null,
+        );
     }
 }

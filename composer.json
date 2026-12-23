@@ -13,6 +13,8 @@
         "ext-zip": "*",
         "bacon/bacon-qr-code": "^3.0",
         "doctrine/dbal": "^4.2",
+        "giggsey/libphonenumber-for-php-lite": "^9",
+        "setasign/fpdf": "^1.8",
         "symfony/dotenv": "^7.2",
         "symfony/framework-bundle": "^7.2",
         "symfony/http-client": "^7.2",

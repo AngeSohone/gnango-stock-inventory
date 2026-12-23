@@ -21,4 +21,14 @@ interface ReviewRepository
 
     /** @return array{count: int, average: float|null} the visible reviews of a product (or of the shop, with its id) */
     public function summary(string $shopId, string $productId): array;
+
+    /** @return list<Review> every review of an order */
+    public function forOrder(string $shopId, string $orderId): array;
+
+    /**
+     * @param list<string> $productIds
+     *
+     * @return array<string, array{count: int, average: float|null}> the visible reviews, by product (a product without review is absent)
+     */
+    public function summaries(string $shopId, array $productIds): array;
 }

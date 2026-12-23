@@ -4,77 +4,79 @@ declare(strict_types=1);
 
 namespace Gnango\Sales\Domain;
 
-use Gnango\Kernel\Error\InvalidValue;
 use Gnango\Kernel\Money\Currency;
 use Gnango\Kernel\Money\Money;
 
-/** What sales knows of a shop: name and currency from account, and its own selling settings. Amounts are minor units. */
-final readonly class ShopProfile
+/** What sales knows of a shop, from account events: identity, market, plan, payout accounts, delivery fees, how the owner is paid directly. Minor units. */
+final class ShopProfile
 {
-    /** @param array{holder?: string, account?: string, bic?: string}|null $bank */
+    public const ANALYTICS = 'analytics';
+    private const PAY_ON_DELIVERY_COUNTRIES = ['CI'];
+
+    /**
+     * @param list<string>         $features
+     * @param array<string, mixed> $manualPayments {paypal, bank: {holder, account, bic, name}, paypal_merchant_id}
+     */
     public function __construct(
-        public string $shopId,
-        public string $name,
-        public Currency $currency,
-        public int $taxBp = 0,
+        public readonly string $shopId,
+        public string $name = '',
+        public ?Currency $currency = null,
+        public ?string $country = null,
+        public ?Market $market = null,
+        public array $features = [],
+        public bool $blocked = false,
+        public ?\DateTimeImmutable $planEndsAt = null,
+        public int $subscriptionVersion = 0,
+        public ?string $stripeAccountId = null,
+        public ?string $spiMerchantId = null,
         public int $deliveryFee = 0,
         public ?int $freeDeliveryFrom = null,
         public ?int $expressFee = null,
-        public ?string $paypal = null,
-        public ?array $bank = null,
-        public ?string $stripeAccountId = null,
-        public ?string $paypalMerchantId = null,
-        public ?string $spiMerchantId = null,
-        /** @var list<string>|null what the plan includes; null while account has not told (then nothing is restricted) */
-        public ?array $features = null,
-        public bool $blocked = false,
-        public int $subscriptionVersion = 0,
-        /** version of account.shop.updated.v1 applied last: a late event is ignored */
-        public int $profileVersion = 0,
+        public int $taxBp = 0,
+        public ?string $logo = null,
+        public ?string $slug = null,
+        public array $manualPayments = [],
     ) {
     }
 
-    public const ANALYTICS = 'analytics';
-
-    /** Whether the plan includes a feature (everything, until account tells the plan). */
-    public function allows(string $feature): bool
+    /** The connected PayPal merchant (kept with the manual payments account sends). */
+    public function paypalMerchantId(): ?string
     {
-        return $this->features === null || in_array($feature, $this->features, true);
+        $merchant = $this->manualPayments['paypal_merchant_id'] ?? null;
+
+        return is_string($merchant) && $merchant !== '' ? $merchant : null;
     }
 
-    public function withNameAndCurrency(string $name, Currency $currency): self
+    /** Europe: the customer gives an email, and gets the order's emails (received, shipped). */
+    public function collectsEmail(): bool
     {
-        return new self($this->shopId, $name, $currency, $this->taxBp, $this->deliveryFee, $this->freeDeliveryFrom, $this->expressFee, $this->paypal, $this->bank, $this->stripeAccountId, $this->paypalMerchantId, $this->spiMerchantId, $this->features, $this->blocked, $this->subscriptionVersion, $this->profileVersion);
+        return $this->market === Market::EUROPE;
     }
 
-    /** @param array{holder?: string, account?: string, bic?: string}|null $bank */
-    public function withSettings(int $taxBp, int $deliveryFee, ?int $freeDeliveryFrom, ?int $expressFee, ?string $paypal, ?array $bank): self
+    public function offersPayOnDelivery(): bool
     {
-        return new self($this->shopId, $this->name, $this->currency, $taxBp, $deliveryFee, $freeDeliveryFrom, $expressFee, $paypal, $bank, $this->stripeAccountId, $this->paypalMerchantId, $this->spiMerchantId, $this->features, $this->blocked, $this->subscriptionVersion, $this->profileVersion);
+        return in_array($this->country ?? '', self::PAY_ON_DELIVERY_COUNTRIES, true);
     }
 
-    /**
-     * What account announced (the source of truth): name, currency and the selling settings, at a version.
-     *
-     * @param array{holder?: string, account?: string, bic?: string}|null $bank
-     */
-    public function withAccountProfile(string $name, Currency $currency, int $taxBp, int $deliveryFee, ?int $freeDeliveryFrom, ?int $expressFee, ?string $paypal, ?array $bank, int $version): self
+    public function ready(): bool
     {
-        return new self($this->shopId, $name, $currency, $taxBp, $deliveryFee, $freeDeliveryFrom, $expressFee, $paypal, $bank, $this->stripeAccountId, $this->paypalMerchantId, $this->spiMerchantId, $this->features, $this->blocked, $this->subscriptionVersion, $version);
+        return $this->currency !== null && $this->name !== '';
     }
 
-    /** @param list<string>|null $features */
-    public function withBilling(?string $stripeAccountId, ?string $paypalMerchantId, ?string $spiMerchantId, ?array $features, bool $blocked, int $version): self
+    public function closed(\DateTimeImmutable $now): bool
     {
-        return new self($this->shopId, $this->name, $this->currency, $this->taxBp, $this->deliveryFee, $this->freeDeliveryFrom, $this->expressFee, $this->paypal, $this->bank, $stripeAccountId, $paypalMerchantId, $spiMerchantId, $features, $blocked, $version, $this->profileVersion);
+        return $this->blocked || ($this->planEndsAt !== null && $now >= $this->planEndsAt);
     }
 
-    /** The delivery fee, computed here and never taken from the client (null: nothing to charge). */
-    public function deliveryFeeFor(Money $subtotal, DeliveryOption $option): ?Money
+    /** The delivery fee of an order, computed here and never taken from the client (null: no fee). */
+    public function deliveryFeeFor(Money $subtotal, DeliveryOption $option = DeliveryOption::STANDARD): ?Money
     {
+        if ($this->currency === null || $subtotal->currency !== $this->currency) {
+            return null;
+        }
         if ($option === DeliveryOption::EXPRESS) {
             if ($this->expressFee === null || $this->expressFee <= 0) {
-                throw new InvalidValue('this shop does not offer express delivery', 'delivery_option');
+                throw new SalesError('this shop does not offer express delivery', 'EXPRESS_UNAVAILABLE');
             }
 
             return new Money($this->expressFee, $this->currency); // express is never free
@@ -89,32 +91,48 @@ final readonly class ShopProfile
         return new Money($this->deliveryFee, $this->currency);
     }
 
-    /** @return list<PaymentMethod> PayPal and bank transfer, once the owner gave the details (their own money: no approval) */
-    public function manualMethods(): array
+    /** Connected PayPal, shop live, and a currency PayPal handles (it has no CFA franc). */
+    public function paypalCheckoutOpen(\DateTimeImmutable $now): bool
     {
+        return !$this->closed($now) && $this->paypalMerchantId() !== null && in_array($this->currency, [Currency::EUR, Currency::USD], true);
+    }
+
+    /**
+     * PayPal and bank transfer, once the owner gave the details (their own money: no approval).
+     *
+     * @return list<PaymentMethod>
+     */
+    public function manualMethods(\DateTimeImmutable $now): array
+    {
+        if ($this->closed($now)) {
+            return [];
+        }
         $methods = [];
-        if ($this->paypal !== null) {
+        $paypal = $this->manualPayments['paypal'] ?? null;
+        if (is_string($paypal) && $paypal !== '') {
             $methods[] = PaymentMethod::PAYPAL;
         }
-        if (($this->bank['account'] ?? '') !== '') {
+        $bank = $this->manualPayments['bank'] ?? null;
+        if (is_array($bank) && ($bank['account'] ?? '') !== '') {
             $methods[] = PaymentMethod::BANK_TRANSFER;
         }
 
         return $methods;
     }
 
-    /** @return array<string, mixed> */
-    public function toArray(): array
+    /**
+     * The methods a customer may pay this shop with online: none until its payouts are approved, so no money is ever taken for a
+     * shop that has no checked account to receive it (ADR-0010: SPI in the UEMOA, card elsewhere, both in an approved UEMOA shop).
+     *
+     * @return list<PaymentMethod>
+     */
+    public function onlineMethods(\DateTimeImmutable $now): array
     {
-        return [
-            'name' => $this->name,
-            'currency' => $this->currency->value,
-            'tax_rate' => $this->taxBp / 100,
-            'delivery_fee' => $this->deliveryFee,
-            'free_delivery_from' => $this->freeDeliveryFrom,
-            'express_fee' => $this->expressFee,
-            'paypal' => $this->paypal,
-            'bank' => $this->bank,
-        ];
+        if ($this->closed($now) || $this->market === null) {
+            return [];
+        }
+        $wanted = $this->market === Market::UEMOA ? [PaymentMethod::SPI, PaymentMethod::CARD] : [PaymentMethod::CARD];
+
+        return array_values(array_filter($wanted, fn (PaymentMethod $m): bool => in_array($m->payoutFeature(), $this->features, true)));
     }
 }

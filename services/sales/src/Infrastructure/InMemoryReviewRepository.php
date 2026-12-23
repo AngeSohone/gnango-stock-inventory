@@ -55,4 +55,22 @@ final class InMemoryReviewRepository implements ReviewRepository
 
         return ['count' => count($ratings), 'average' => $ratings === [] ? null : round(array_sum($ratings) / count($ratings), 1)];
     }
+
+    public function forOrder(string $shopId, string $orderId): array
+    {
+        return array_values(array_filter($this->reviews, static fn (Review $r): bool => $r->shopId === $shopId && $r->orderId === $orderId));
+    }
+
+    public function summaries(string $shopId, array $productIds): array
+    {
+        $found = [];
+        foreach ($productIds as $id) {
+            $summary = $this->summary($shopId, $id);
+            if ($summary['count'] > 0) {
+                $found[$id] = $summary;
+            }
+        }
+
+        return $found;
+    }
 }

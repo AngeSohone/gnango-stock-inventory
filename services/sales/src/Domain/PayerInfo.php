@@ -7,11 +7,11 @@ namespace Gnango\Sales\Domain;
 /** What the payment provider says about who paid, cleaned: every field is optional. */
 final readonly class PayerInfo
 {
-    public function __construct(public ?string $name = null, public ?string $email = null, public ?string $country = null, public ?string $city = null)
+    public function __construct(public ?string $name = null, public ?string $email = null, public ?string $country = null, public ?string $city = null, public ?string $phone = null)
     {
     }
 
-    public static function clean(mixed $name = null, mixed $email = null, mixed $country = null, mixed $city = null): self
+    public static function clean(mixed $name = null, mixed $email = null, mixed $country = null, mixed $city = null, mixed $phone = null): self
     {
         $text = static fn (mixed $v, int $max): ?string => is_string($v) && ($t = mb_substr(trim($v), 0, $max)) !== '' ? $t : null;
         $mail = $text($email, 200);
@@ -19,9 +19,10 @@ final readonly class PayerInfo
 
         return new self(
             $text($name, 120),
-            $mail !== null && filter_var($mail, FILTER_VALIDATE_EMAIL) !== false ? strtolower($mail) : null,
+            $mail !== null && str_contains($mail, '@') ? strtolower($mail) : null,
             $code !== null && strlen($code) === 2 && ctype_alpha($code) ? strtoupper($code) : null,
             $text($city, 120),
+            $text($phone, 30),
         );
     }
 

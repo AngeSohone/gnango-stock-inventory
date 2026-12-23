@@ -37,7 +37,7 @@ final class ArchitectureTest extends TestCase
                 foreach ($this->imports($code) as $use) {
                     $own = 'Gnango\\'.$svc.'\\Domain\\';
                     self::assertTrue(
-                        str_starts_with($use, 'Gnango\\Kernel\\') || str_starts_with($use, $own),
+                        str_starts_with($use, 'Gnango\\Kernel\\') || str_starts_with($use, $own) || str_starts_with($use, 'libphonenumber\\'), // phone numbers: a pure parsing library, no I/O
                         "{$path} imports {$use}: the domain only knows the kernel's plain types",
                     );
                     self::assertStringNotContainsString('Symfony', $use, "{$path} imports {$use}");

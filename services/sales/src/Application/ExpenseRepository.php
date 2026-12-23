@@ -13,6 +13,8 @@ interface ExpenseRepository
     /** Whether it existed. */
     public function delete(string $shopId, string $id): bool;
 
-    /** @return list<Expense> from `$from` (included) to `$to` (excluded), oldest first */
+    public function get(string $shopId, string $id): ?Expense;
+
+    /** @return list<Expense> from `$from` (included) to `$to` (excluded), newest first */
     public function between(string $shopId, \DateTimeImmutable $from, \DateTimeImmutable $to, int $limit): array;
 }

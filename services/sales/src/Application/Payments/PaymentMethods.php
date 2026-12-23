@@ -7,7 +7,10 @@ namespace Gnango\Sales\Application\Payments;
 use Gnango\Sales\Domain\PaymentMethod;
 use Gnango\Sales\Domain\ShopProfile;
 
-/** How a customer can pay this shop: PayPal and transfer when the owner gave the details, online methods when a gateway is configured and the shop's account for it is approved. */
+/**
+ * How a customer can pay this shop: allowed for the shop (plan, approved payouts, not blocked) and supported by a configured gateway,
+ * plus PayPal and bank transfer when the owner gave the details (their own money: no gateway).
+ */
 final readonly class PaymentMethods
 {
     public function __construct(private PaymentGateway $gateway)
@@ -15,25 +18,15 @@ final readonly class PaymentMethods
     }
 
     /** @return list<PaymentMethod> */
-    public function for(ShopProfile $shop): array
+    public function for(ShopProfile $shop, \DateTimeImmutable $now): array
     {
-        $methods = $shop->manualMethods();
-        foreach ([PaymentMethod::CARD, PaymentMethod::PAYPAL_CHECKOUT, PaymentMethod::SPI] as $method) {
-            if ($this->gateway->available($method) && $this->approved($shop, $method)) {
-                $methods[] = $method;
-            }
+        $online = array_values(array_filter($shop->onlineMethods($now), fn (PaymentMethod $m): bool => $this->gateway->available($m)));
+        $manual = $shop->manualMethods($now);
+        if ($shop->paypalCheckoutOpen($now) && $this->gateway->available(PaymentMethod::PAYPAL_CHECKOUT)) {
+            $online[] = PaymentMethod::PAYPAL_CHECKOUT; // connected PayPal: confirmed by PayPal, replaces the manual one
+            $manual = array_values(array_filter($manual, static fn (PaymentMethod $m): bool => $m !== PaymentMethod::PAYPAL));
         }
 
-        return $methods;
-    }
-
-    private function approved(ShopProfile $shop, PaymentMethod $method): bool
-    {
-        return match ($method) {
-            PaymentMethod::CARD => $shop->stripeAccountId !== null,
-            PaymentMethod::SPI => $shop->spiMerchantId !== null,
-            PaymentMethod::PAYPAL_CHECKOUT => $shop->paypalMerchantId !== null && in_array($shop->currency->value, ['EUR', 'USD'], true), // PayPal has no CFA franc
-            default => false,
-        };
+        return [...$online, ...$manual];
     }
 }

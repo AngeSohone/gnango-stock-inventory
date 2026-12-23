@@ -4,21 +4,44 @@ declare(strict_types=1);
 
 namespace Gnango\Sales\Domain;
 
-use Gnango\Kernel\Error\InvalidValue;
+use libphonenumber\NumberParseException;
+use libphonenumber\PhoneNumberFormat;
+use libphonenumber\PhoneNumberUtil;
 
-/** A phone number in the international format (E.164): the key of a customer. */
+/** Customer phone numbers: the customer book's key, stored in E.164 (`+2250701020304`). */
 final class Phone
 {
-    public static function e164(string $raw, string $field = 'phone'): string
+    /**
+     * `07 01 02 03 04` in a Côte d'Ivoire shop -> `+2250701020304`; numbers starting with `+` or `00` keep their own country.
+     *
+     * @throws SalesError INVALID_PHONE
+     */
+    public static function normalise(string $raw, ?string $country): string
     {
-        $phone = (string) preg_replace('/[\s.\-()]/', '', $raw);
-        if (str_starts_with($phone, '00')) {
-            $phone = '+'.substr($phone, 2);
+        $text = trim($raw);
+        if (str_starts_with($text, '00')) {
+            $text = '+'.substr($text, 2);
         }
-        if (preg_match('/^\+[1-9][0-9]{6,14}$/', $phone) !== 1) {
-            throw new InvalidValue('give the phone number with its country code, like +221 77 000 00 00', $field);
+        $util = PhoneNumberUtil::getInstance();
+        try {
+            $number = $util->parse($text, str_starts_with($text, '+') ? null : ($country === null || $country === '' ? 'CI' : strtoupper($country)));
+        } catch (NumberParseException) {
+            throw new SalesError('enter a valid phone number', 'INVALID_PHONE', ['value' => mb_substr($raw, 0, 40)]);
+        }
+        if (!$util->isValidNumber($number)) {
+            throw new SalesError('enter a valid phone number', 'INVALID_PHONE', ['value' => mb_substr($raw, 0, 40)]);
         }
 
-        return $phone;
+        return $util->format($number, PhoneNumberFormat::E164);
+    }
+
+    /** For public pages (receipts): `+225 •• •• 03 04`. */
+    public static function mask(string $e164): string
+    {
+        if (mb_strlen($e164) < 8) {
+            return $e164;
+        }
+
+        return mb_substr($e164, 0, 4).' •• •• '.mb_substr($e164, -4, 2).' '.mb_substr($e164, -2);
     }
 }

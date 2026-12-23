@@ -76,6 +76,30 @@ final readonly class DbalReviewRepository implements ReviewRepository
         return ['count' => $count, 'average' => $count === 0 || $row === false ? null : (float) $row['average']];
     }
 
+    public function forOrder(string $shopId, string $orderId): array
+    {
+        $rows = $this->connection->fetchAllAssociative('SELECT '.self::COLUMNS.' FROM reviews WHERE shop_id = ? AND order_id = ? ORDER BY id', [$shopId, $orderId]);
+
+        return array_map($this->review(...), $rows);
+    }
+
+    public function summaries(string $shopId, array $productIds): array
+    {
+        if ($productIds === []) {
+            return [];
+        }
+        $rows = $this->connection->fetchAllAssociative(
+            'SELECT product_id, count(*) AS n, round(avg(rating), 1) AS average FROM reviews WHERE shop_id = ? AND NOT hidden AND product_id IN ('.implode(',', array_fill(0, count($productIds), '?')).') GROUP BY product_id',
+            [$shopId, ...$productIds],
+        );
+        $found = [];
+        foreach ($rows as $row) {
+            $found[(string) $row['product_id']] = ['count' => (int) $row['n'], 'average' => (float) $row['average']];
+        }
+
+        return $found;
+    }
+
     /** @param array<string, mixed> $row */
     private function review(array $row): Review
     {

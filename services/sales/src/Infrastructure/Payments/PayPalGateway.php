@@ -42,7 +42,7 @@ final readonly class PayPalGateway implements PaymentGateway, PayPalApi
 
     public function start(Payment $payment, Order $order, ShopProfile $shop): CheckoutSession
     {
-        $merchant = $shop->paypalMerchantId;
+        $merchant = $shop->paypalMerchantId();
         $currency = $payment->amount->currency->value;
         if ($merchant === null || !in_array($currency, self::CURRENCIES, true)) {
             throw new PaymentUnavailable('PayPal is not available for this shop');
