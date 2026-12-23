@@ -73,6 +73,8 @@ One `vendor/` for the whole repository; each service has its own `Kernel` and fr
 
 ## Commands
 
+Settings come from the environment. The committed `.env` holds only `APP_ENV=prod` and `APP_DEBUG=0` (the Symfony runtime refuses to start without the file); every other setting is listed in `.env.example`, local values and secrets go in `.env.local` (git-ignored) or in real environment variables, which always win.
+
 PHP is not needed on your machine: the Makefile runs everything in the dev image built from `Containerfile.dev` (Podman). Set `PHP_RUN=` to use a local PHP that has `pdo_pgsql`.
 
 ```

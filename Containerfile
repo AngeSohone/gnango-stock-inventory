@@ -15,7 +15,7 @@ ENV SERVICE=${SERVICE} APP_ENV=prod APP_DEBUG=0
 WORKDIR /app
 COPY --from=deps /app/vendor ./vendor
 COPY --from=deps /usr/bin/composer /usr/bin/composer
-COPY composer.json ./
+COPY composer.json .env ./
 COPY libs ./libs
 COPY services ./services
 RUN composer dump-autoload --no-dev --classmap-authoritative --no-scripts \
