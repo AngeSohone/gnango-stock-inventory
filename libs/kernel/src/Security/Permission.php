@@ -25,8 +25,8 @@ enum Permission: string
     case STOCK_COUNT = 'inventory.stock.count'; // start a count and enter quantities
     case STOCK_TRANSFER = 'inventory.stock.transfer'; // move goods between locations
     case STOCK_RESERVE = 'inventory.stock.reserve'; // hold units for an order being paid
-    case SOCIAL_READ = 'marketing.social.read';
-    case SOCIAL_WRITE = 'marketing.social.write';
+    case CAMPAIGNS_PUBLISH = 'marketing.campaigns.publish'; // public posts and campaigns speak for the shop: the owner only
+    case CHANNELS_MANAGE = 'marketing.channels.manage'; // link the shop's catalogues, TikTok Shop and Page: the owner only
     case SALES_READ = 'sales.orders.read';
     case SALES_WRITE = 'sales.orders.write';
     case COSTS_READ = 'sales.costs.read'; // charges, profit: the owner's eyes only

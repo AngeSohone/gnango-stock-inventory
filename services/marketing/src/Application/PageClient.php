@@ -4,15 +4,34 @@ declare(strict_types=1);
 
 namespace Gnango\Marketing\Application;
 
-use Gnango\Marketing\Domain\Network;
+use Gnango\Marketing\Domain\Comment;
+use Gnango\Marketing\Domain\NetworkResult;
+use Gnango\Marketing\Domain\ShopProfile;
+use Gnango\Marketing\Domain\SocialPost;
 
-/** The network's API (Meta Graph for Facebook and Instagram). */
+/** The shop's own Facebook Page and Instagram account: publish, read the comments, reply. */
 interface PageClient
 {
     /**
-     * @return string the id the network gave the post
+     * @return list<NetworkResult>
      *
-     * @throws PageClientError when the network refuses or cannot be reached
+     * @throws ChannelUnavailable
      */
-    public function publish(string $shopId, Network $network, string $accountId, string $text): string;
+    public function publish(ShopProfile $shop, string $token, SocialPost $post): array;
+
+    /**
+     * @param list<string> $networks
+     *
+     * @return list<Comment>
+     *
+     * @throws ChannelUnavailable
+     */
+    public function comments(ShopProfile $shop, string $token, array $networks, int $limit): array;
+
+    /**
+     * @return string the id of the reply
+     *
+     * @throws ChannelUnavailable
+     */
+    public function reply(ShopProfile $shop, string $token, string $network, string $commentId, string $text): string;
 }
