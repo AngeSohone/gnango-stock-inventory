@@ -21,7 +21,7 @@ final class BillingApiTest extends ApiTestCase
     /** @return array<string, mixed> a shop in the UEMOA opened by its owner */
     private function open(string $name = 'Boutique Awa', string $country = 'SN'): array
     {
-        [, $shop] = $this->call('POST', '/api/v1/shops', ['name' => $name, 'country' => $country], ['X-Gnango-User-Id' => self::OWNER, 'X-Gnango-User-Email' => 'awa@example.com', 'X-Gnango-Email-Verified' => 'true']);
+        [, $shop] = $this->call('POST', '/api/v1/shops', ['name' => $name, 'country' => $country], $this->signedIn(self::OWNER, 'awa@example.com', true));
 
         return $shop;
     }
@@ -120,7 +120,7 @@ final class BillingApiTest extends ApiTestCase
             self::assertSame([422, 'INVALID_VALUE'], [$status, $error['code']], json_encode($body));
         }
         $payment = $this->pay($shop['id']);
-        [, $other] = $this->call('POST', '/api/v1/shops', ['name' => 'Boutique B', 'country' => 'SN'], ['X-Gnango-User-Id' => self::VENDOR, 'X-Gnango-User-Email' => 'b@example.com', 'X-Gnango-Email-Verified' => 'true']);
+        [, $other] = $this->call('POST', '/api/v1/shops', ['name' => 'Boutique B', 'country' => 'SN'], $this->signedIn(self::VENDOR, 'b@example.com', true));
         [$status] = $this->call('POST', '/api/v1/shop/billing/sandbox/'.$payment['id'], ['paid' => true], $this->as('owner', $other['id'], self::VENDOR));
         self::assertSame(404, $status);
     }
@@ -178,7 +178,7 @@ final class BillingApiTest extends ApiTestCase
 
         [$status, $suspended] = $this->call('POST', $url, ['reason' => 'non_payment', 'note' => 'Facture de novembre'], $this->as('admin'));
         self::assertSame([200, 'suspended', true, 'non_payment', 'Facture de novembre'], [$status, $suspended['subscription']['status'], $suspended['subscription']['blocked'], $suspended['subscription']['suspension']['reason'], $suspended['subscription']['suspension']['note']]);
-        [, $decision] = $this->call('GET', '/api/v1/authz', null, ['X-Gnango-User-Id' => self::OWNER, 'X-Shop-Id' => $shop['id']]);
+        [, $decision] = $this->call('GET', '/api/v1/authz', null, $this->signedIn(self::OWNER) + ['X-Shop-Id' => $shop['id']]);
         self::assertTrue($decision['blocked']);
 
         [$status, $recorded] = $this->call('POST', '/api/v1/admin/shops/'.$shop['id'].'/payments', ['plan' => 'standard', 'months' => 3, 'method' => 'mobile_money', 'reference' => 'OM-88213'], $this->as('admin'));
@@ -240,7 +240,7 @@ final class BillingApiTest extends ApiTestCase
         [$status] = $this->call('GET', '/api/v1/admin/earnings', null, $this->owner($senegal['id']));
         self::assertSame(403, $status);
 
-        $response = $this->kernel->handle(\Symfony\Component\HttpFoundation\Request::create('/api/v1/admin/earnings?format=csv', 'GET', [], [], [], ['HTTP_X_GNANGO_USER_ID' => self::OWNER, 'HTTP_X_GNANGO_ROLE' => 'admin']));
+        $response = $this->kernel->handle(\Symfony\Component\HttpFoundation\Request::create('/api/v1/admin/earnings?format=csv', 'GET', [], [], [], ['HTTP_AUTHORIZATION' => $this->signedIn(self::OWNER, admin: true)['Authorization']]));
         self::assertStringStartsWith('text/csv', (string) $response->headers->get('Content-Type'));
         self::assertStringContainsString('attachment; filename="gnango-earnings-', (string) $response->headers->get('Content-Disposition'));
         $rows = array_map(static fn (string $l): array => str_getcsv($l, escape: ''), explode("\n", trim((string) $response->getContent())));

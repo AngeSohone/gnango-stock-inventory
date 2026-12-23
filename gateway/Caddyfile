@@ -1,0 +1,120 @@
+# Gnango API gateway: the one entry point of the API, as in the Python version (gnango/deploy/render/gateway).
+#
+# Who the caller is comes from their Keycloak access token, which every service checks itself (signature, issuer,
+# audience). What they may do in a shop is the gateway's job: for every shop request it asks the account service
+# (`GET /api/v1/authz`, with the token and the client's X-Shop-Id) and forwards the request with the answer in
+# X-Gnango-Shop-Id / X-Gnango-Role. The client can never choose its own shop or role: those headers are removed from the
+# incoming request first. The services trust them, so they must only be reachable through this gateway.
+#
+# The PHP and Python services expose the same routes, so this file fronts either version.
+#
+# Settings (environment variables, all with a default):
+#   PORT                  port to listen on (default 8000)
+#   ACCOUNT_UPSTREAM      account:8000     CATALOG_UPSTREAM   catalog:8000     INVENTORY_UPSTREAM inventory:8000
+#   MARKETING_UPSTREAM    marketing:8000   SALES_UPSTREAM     sales:8000
+#   CORS_ORIGIN_REGEX     anchored regex of the web origins allowed to call the API, e.g.
+#                         ^https://([a-z0-9-]+\.)?example\.com$ (default: the local web app)
+{
+	admin off
+	auto_https off
+	servers {
+		# a TLS-terminating proxy in a private range (Render, a load balancer): trust its X-Forwarded-* headers
+		trusted_proxies static private_ranges
+	}
+}
+
+:{$PORT:8000} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+		-X-Powered-By
+	}
+
+	# the client never chooses its shop or its role: only the gateway sets these
+	request_header -X-Gnango-Shop-Id
+	request_header -X-Gnango-Role
+
+	# CORS for the web app (the services do not answer it themselves)
+	@cors header_regexp origin Origin {$CORS_ORIGIN_REGEX:^http://localhost:5173$}
+	header @cors {
+		Access-Control-Allow-Origin {http.request.header.Origin}
+		Access-Control-Expose-Headers "ETag, Location, X-Request-Id, X-Trace-Id, Idempotency-Replayed, Deprecation, Sunset"
+		Vary Origin
+		defer
+	}
+
+	handle /health {
+		respond "ok" 200
+	}
+
+	# CORS preflight: the browser sends no token on it, so answer it here instead of asking account
+	@preflight {
+		method OPTIONS
+		header Access-Control-Request-Method *
+		header_regexp origin Origin {$CORS_ORIGIN_REGEX:^http://localhost:5173$}
+	}
+	handle @preflight {
+		header Access-Control-Allow-Origin {http.request.header.Origin}
+		header Access-Control-Allow-Methods "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+		header Access-Control-Allow-Headers {http.request.header.Access-Control-Request-Headers}
+		header Access-Control-Max-Age 600
+		header Vary Origin
+		respond 204
+	}
+
+	# "what may I do in this shop?": the web app reads its own role and features here. Account checks the token itself
+	# and answers only for the caller (the headers a client could forge were stripped above)
+	handle /api/v1/authz {
+		reverse_proxy {$ACCOUNT_UPSTREAM:account:8000}
+	}
+
+	# product photos and videos
+	handle /media/* {
+		reverse_proxy {$CATALOG_UPSTREAM:catalog:8000}
+	}
+
+	# public pages and provider webhooks (each verifies its own signature)
+	handle /api/v1/public/* {
+		reverse_proxy {$SALES_UPSTREAM:sales:8000}
+	}
+
+	# platform admin routes owned by other services, before the generic /admin rule
+	handle /api/v1/admin/customers* {
+		reverse_proxy {$SALES_UPSTREAM:sales:8000}
+	}
+	@marketing_admin path_regexp ^/api/v1/admin/shops/[^/]+/channels/?$
+	handle @marketing_admin {
+		reverse_proxy {$MARKETING_UPSTREAM:marketing:8000}
+	}
+
+	# no shop context: the service checks the token itself (who am I, open a shop, accept an invitation, platform admin)
+	@account_open path_regexp ^/api/v1/((me|meta|admin)(/.*)?|shops/?|invitations/[^/]+/accept/?)$
+	handle @account_open {
+		reverse_proxy {$ACCOUNT_UPSTREAM:account:8000}
+	}
+
+	# every other /api/v1 route is a shop route: ask account first, then route by prefix
+	handle /api/v1/* {
+		forward_auth {$ACCOUNT_UPSTREAM:account:8000} {
+			uri /api/v1/authz
+			copy_headers X-Gnango-Shop-Id X-Gnango-Role
+		}
+		@marketing path /api/v1/campaigns* /api/v1/shop/channels* /api/v1/shop/social-accounts* /api/v1/shop/whatsapp-group* /api/v1/social/*
+		@catalog   path /api/v1/products* /api/v1/categories* /api/v1/providers* /api/v1/imports*
+		@inventory path /api/v1/locations* /api/v1/stock* /api/v1/supplies* /api/v1/transfers* /api/v1/reservations*
+		@sales     path /api/v1/customers* /api/v1/orders* /api/v1/payments* /api/v1/sales* /api/v1/whatsapp/news* /api/v1/analytics* /api/v1/expenses* /api/v1/reviews*
+		reverse_proxy @marketing {$MARKETING_UPSTREAM:marketing:8000}
+		reverse_proxy @catalog   {$CATALOG_UPSTREAM:catalog:8000}
+		reverse_proxy @inventory {$INVENTORY_UPSTREAM:inventory:8000}
+		reverse_proxy @sales     {$SALES_UPSTREAM:sales:8000}
+		reverse_proxy            {$ACCOUNT_UPSTREAM:account:8000}
+	}
+
+	handle {
+		respond 404
+	}
+}

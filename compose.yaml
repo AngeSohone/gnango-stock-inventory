@@ -1,6 +1,6 @@
-# Local stack: PostgreSQL (one database and one NON-superuser role per persistent service), a one-shot
-# the migrations of the five services, their workers (outbox relay + event consumer) and the five services on plain ports (no gateway yet). Identity comes from the
-# X-Gnango-* headers the gateway will set.
+# Local stack: PostgreSQL (one database and one NON-superuser role per persistent service), Keycloak (realm gnango,
+# test users), the migrations of the five services, their workers (outbox relay + event consumer), the five services
+# on the private network only, and the gateway in front of them on http://localhost:8100: the one way into the API.
 x-service: &service
   environment: &env
     APP_ENV: dev
@@ -10,6 +10,12 @@ x-service: &service
     OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     OTEL_TRACES_SAMPLE_RATIO: ${OTEL_TRACES_SAMPLE_RATIO:-1}
     LOG_LEVEL: ${LOG_LEVEL:-info}
+    # access tokens: issued for the public address of Keycloak, keys fetched inside the network
+    JWT_ISSUER: http://localhost:8080/realms/gnango
+    JWKS_URL: http://keycloak:8080/realms/gnango/protocol/openid-connect/certs
+    # links handed out (photos, e-mails, WhatsApp) point at the gateway, the only published port
+    MEDIA_PUBLIC_URL: http://localhost:8100/media
+    PUBLIC_API_URL: http://localhost:8100
 
 services:
   postgres:
@@ -120,7 +126,6 @@ services:
     environment:
       <<: *env
       DATABASE_URL: postgresql://account:account@postgres:5432/account
-    ports: ["8101:8000"]
     depends_on:
       migrate-account: {condition: service_completed_successfully}
   catalog:
@@ -129,7 +134,6 @@ services:
     environment:
       <<: *env
       DATABASE_URL: postgresql://catalog:catalog@postgres:5432/catalog
-    ports: ["8102:8000"]
     depends_on:
       migrate-catalog: {condition: service_completed_successfully}
   inventory:
@@ -138,7 +142,6 @@ services:
     environment:
       <<: *env
       DATABASE_URL: postgresql://inventory:inventory@postgres:5432/inventory
-    ports: ["8103:8000"]
     depends_on:
       migrate-inventory: {condition: service_completed_successfully}
   marketing:
@@ -147,7 +150,6 @@ services:
     environment:
       <<: *env
       DATABASE_URL: postgresql://marketing:marketing@postgres:5432/marketing
-    ports: ["8104:8000"]
     depends_on:
       migrate-marketing: {condition: service_completed_successfully}
   sales:
@@ -156,9 +158,33 @@ services:
     environment:
       <<: *env
       DATABASE_URL: postgresql://sales:sales@postgres:5432/sales
-    ports: ["8105:8000"]
     depends_on:
       migrate-sales: {condition: service_completed_successfully}
+
+  # Keycloak in dev mode (admin console http://localhost:8080, admin / admin): imports keycloak/realm-gnango-dev.json
+  # on first start (test users, the gnango-web/-mobile/-dev clients, the Gnango login theme). See keycloak/README.md.
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_HOSTNAME: http://localhost:8080          # public issuer, also seen by the browser
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"     # services reach it as http://keycloak:8080
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+    ports: ["8080:8080"]
+    volumes:
+      - ./keycloak/realm-gnango-dev.json:/opt/keycloak/data/import/realm-gnango-dev.json:ro,Z
+      - ./keycloak/themes/gnango:/opt/keycloak/themes/gnango:ro,Z
+
+  # the API's only entry point: asks account who may do what in a shop, then routes to the service (gateway/Caddyfile)
+  gateway:
+    build: {context: ., dockerfile: gateway/Containerfile}
+    environment:
+      CORS_ORIGIN_REGEX: ${CORS_ORIGIN_REGEX:-^http://localhost:5173$}
+    ports: ["8100:8000"]
+    depends_on: [account, catalog, inventory, marketing, sales]
 
   # Grafana with an OpenTelemetry collector, Tempo, Prometheus and Loki in one container (development only):
   # http://localhost:3000, OTLP on 4318. Started by `make up-observability`.

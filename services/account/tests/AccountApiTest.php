@@ -38,8 +38,8 @@ final class AccountApiTest extends ApiTestCase
         $body = ['name' => 'Boutique Awa', 'country' => 'SN'];
         [$status, $error] = $this->call('POST', '/api/v1/shops', $body, $this->as('owner', '0192e3a0-0000-7000-8000-0000000000aa'));
         self::assertSame([403, 'PERMISSION_DENIED'], [$status, $error['code']]);
-        [$status] = $this->call('POST', '/api/v1/shops', $body);
-        self::assertSame(403, $status);
+        [$status, $error] = $this->call('POST', '/api/v1/shops', $body);
+        self::assertSame([401, 'UNAUTHENTICATED'], [$status, $error['code']]);
     }
 
     public function testValidationErrorsAreStable(): void

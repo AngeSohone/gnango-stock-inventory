@@ -21,9 +21,14 @@ use Gnango\Kernel\Persistence\DbalUnitOfWork;
 use Gnango\Kernel\Persistence\InMemoryUnitOfWork;
 use Gnango\Kernel\Persistence\OutboxEventBus;
 use Gnango\Kernel\Persistence\UnitOfWork;
+use Gnango\Kernel\Security\JwksKeys;
+use Gnango\Kernel\Security\PemKey;
+use Gnango\Kernel\Security\SigningKeys;
+use Gnango\Kernel\Security\TokenVerifier;
 use Gnango\Kernel\Telemetry\HttpTelemetry;
 use Gnango\Kernel\Telemetry\Logger;
 use Gnango\Kernel\Telemetry\Telemetry;
+use Psr\Cache\CacheItemPoolInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Bundle\FrameworkBundle\FrameworkBundle;
 use Symfony\Bundle\FrameworkBundle\Kernel\MicroKernelTrait;
@@ -34,7 +39,9 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 use Symfony\Component\HttpKernel\Kernel as BaseKernel;
 use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
+use Symfony\Contracts\HttpClient\HttpClientInterface;
 
+use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 use function Symfony\Component\DependencyInjection\Loader\Configurator\tagged_iterator;
 
 /**
@@ -68,8 +75,17 @@ abstract class ServiceKernel extends BaseKernel
             'handle_all_throwables' => true,
             'php_errors' => ['log' => true],
             'router' => ['utf8' => true],
+            // settings and secrets come from the environment only: no Symfony vault, which would also be read for every
+            // unset variable (and needs symfony/string, absent from the production image)
+            'secrets' => ['enabled' => false],
         ]);
         $container->parameters()->set('env(LOG_LEVEL)', 'info');
+        // Keycloak (realm gnango): who signs the access tokens, and for which API. JWKS_URL defaults to the issuer's certs,
+        // reached from inside the network when the public issuer is not (KC_HOSTNAME_BACKCHANNEL_DYNAMIC)
+        $container->parameters()->set('env(JWT_ISSUER)', 'http://localhost:8080/realms/gnango');
+        $container->parameters()->set('env(JWT_AUDIENCE)', 'gnango-api');
+        $container->parameters()->set('env(JWKS_URL)', '');
+        $container->parameters()->set('env(JWT_PUBLIC_KEY_PEM)', '');
         $container->services()
             ->set(HealthController::class)->args([$this->serviceName()])->public()
             ->set(ApiExceptionListener::class)->autowire()->autoconfigure()
@@ -77,7 +93,10 @@ abstract class ServiceKernel extends BaseKernel
             // replaces the framework's logger: OpenTelemetry (Loki) + one line on stderr, with the trace id
             ->set('logger', Logger::class)->args([$this->serviceName(), $this->environment === 'test' ? 'emergency' : '%env(LOG_LEVEL)%'])->public()
             ->alias(LoggerInterface::class, 'logger')->public()
-            ->set(GatewayActorResolver::class)->public()
+            ->set(GatewayActorResolver::class)->autowire()->public()
+            ->set(TokenVerifier::class)->autowire()->arg('$issuer', '%env(JWT_ISSUER)%')->arg('$audience', '%env(JWT_AUDIENCE)%')->public()
+            ->set(SigningKeys::class)->factory([self::class, 'signingKeys'])
+            ->args(['%env(JWT_PUBLIC_KEY_PEM)%', '%env(JWKS_URL)%', '%env(JWT_ISSUER)%', service('http_client'), service('cache.app')])
             ->set(SystemClock::class)
             ->alias(Clock::class, SystemClock::class)->public();
         $this->configurePersistence($container);
@@ -85,6 +104,16 @@ abstract class ServiceKernel extends BaseKernel
         if (is_file($config)) {
             $container->import($config);
         }
+    }
+
+    /** A PEM (tests, development without Keycloak) or Keycloak's JWKS. */
+    public static function signingKeys(string $pem, string $jwksUrl, string $issuer, HttpClientInterface $http, CacheItemPoolInterface $cache): SigningKeys
+    {
+        if (trim($pem) !== '') {
+            return new PemKey(str_replace('\\n', "\n", $pem)); // a PEM in one env line keeps its line breaks as \n
+        }
+
+        return new JwksKeys($http, $cache, $jwksUrl !== '' ? $jwksUrl : rtrim($issuer, '/').'/protocol/openid-connect/certs');
     }
 
     /** Telemetry is set up from the environment once the kernel boots (in tests it stays off unless a test installs it). */

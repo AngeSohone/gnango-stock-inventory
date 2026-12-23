@@ -13,6 +13,7 @@
         "ext-zip": "*",
         "bacon/bacon-qr-code": "^3.0",
         "doctrine/dbal": "^4.2",
+        "firebase/php-jwt": "^7.0",
         "giggsey/libphonenumber-for-php-lite": "^9",
         "nyholm/psr7": "^1.8",
         "open-telemetry/exporter-otlp": "^1.2",

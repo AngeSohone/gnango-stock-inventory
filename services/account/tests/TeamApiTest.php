@@ -22,7 +22,7 @@ final class TeamApiTest extends ApiTestCase
     /** @return array<string, string> a signed-in user the gateway knows by email, without a shop */
     private function user(string $id, string $email, bool $verified = true): array
     {
-        return ['X-Gnango-User-Id' => $id, 'X-Gnango-User-Email' => $email, 'X-Gnango-Email-Verified' => $verified ? 'true' : 'false', 'X-Gnango-User-Name' => 'Awa D'];
+        return $this->signedIn($id, $email, $verified, 'Awa D');
     }
 
     /** The owner opens their own shop (self-service is on in the tests). @return array<string, mixed> */
@@ -199,7 +199,7 @@ final class TeamApiTest extends ApiTestCase
     public function testTheGatewayAsksWhoMayActAndAnExpiredShopOnlyReachesItsBilling(): void
     {
         $shop = $this->open();
-        $ask = static fn (string $user, string $shopId, array $more = []): array => ['X-Gnango-User-Id' => $user, 'X-Shop-Id' => $shopId] + $more;
+        $ask = fn (string $user, string $shopId, array $more = []): array => $this->signedIn($user) + ['X-Shop-Id' => $shopId] + $more;
 
         [$status, $decision] = $this->call('GET', '/api/v1/authz', null, $ask(self::OWNER, $shop['id']));
         self::assertSame([200, 'owner', 'starter', 'trial', false], [$status, $decision['role'], $decision['plan'], $decision['status'], $decision['blocked']]);
@@ -208,7 +208,7 @@ final class TeamApiTest extends ApiTestCase
 
         [$status] = $this->call('GET', '/api/v1/authz', null, $ask(self::STRANGER, $shop['id']));
         self::assertSame(403, $status, 'not a member');
-        [$status] = $this->call('GET', '/api/v1/authz', null, ['X-Gnango-User-Id' => self::OWNER, 'X-Shop-Id' => 'nope']);
+        [$status] = $this->call('GET', '/api/v1/authz', null, $this->signedIn(self::OWNER) + ['X-Shop-Id' => 'nope']);
         self::assertSame(422, $status);
 
         // an administrator suspends the shop: the gateway's forward-auth refuses everything but the billing

@@ -177,7 +177,7 @@ final class SalesApiTest extends ApiTestCase
     {
         $this->know();
         [$status] = $this->call('GET', '/api/v1/sales');
-        self::assertSame(403, $status);
+        self::assertSame(401, $status, 'no token');
         [$status, $list] = $this->call('GET', '/api/v1/sales', null, $this->as('owner', self::OTHER));
         self::assertSame(200, $status);
         self::assertSame([], $list['items']);

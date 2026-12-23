@@ -23,7 +23,7 @@ final class PayoutApiTest extends ApiTestCase
     /** @return array<string, mixed> */
     private function open(string $country = 'SN'): array
     {
-        [, $shop] = $this->call('POST', '/api/v1/shops', ['name' => 'Boutique Awa', 'country' => $country], ['X-Gnango-User-Id' => self::OWNER, 'X-Gnango-User-Email' => 'awa@example.com', 'X-Gnango-Email-Verified' => 'true']);
+        [, $shop] = $this->call('POST', '/api/v1/shops', ['name' => 'Boutique Awa', 'country' => $country], $this->signedIn(self::OWNER, 'awa@example.com', true));
 
         return $shop;
     }

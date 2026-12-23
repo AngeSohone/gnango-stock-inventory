@@ -6,9 +6,15 @@ PHP_RUN ?= podman run --rm -v $(CURDIR):/app -w /app $(IMAGE)
 COMPOSE ?= podman compose
 # throw-away PostgreSQL for the integration tests
 PG_NAME ?= gnango-php-test-pg
+# the gateway image and the container `make test-gateway` runs it in
+GW_IMAGE ?= gnango-php-gateway
+GW_NAME  ?= gnango-php-test-gateway
+# `make token`: a user of the dev realm (keycloak/realm-gnango-dev.json)
+USER     := user-test@example.com
+PASSWORD ?= gnango-dev
 
 .DEFAULT_GOAL := help
-.PHONY: help dev-image install test test-integration stan cs cs-fix check up up-observability down migrate worker $(addprefix run-,$(SERVICES))
+.PHONY: help dev-image install test test-integration test-gateway token stan cs cs-fix check up up-observability down migrate worker $(addprefix run-,$(SERVICES))
 
 help: ## List targets
 	@grep -hE '^[a-zA-Z_%-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -31,6 +37,24 @@ test-integration: ## Real PostgreSQL: migrations, repository, outbox, row-level 
 	podman run --rm --network host -v $(CURDIR):/app -w /app -e TEST_DATABASE_URL=postgresql://tester:tester@127.0.0.1:5432/postgres $(IMAGE) vendor/bin/phpunit --group integration; \
 	  status=$$?; podman rm -f $(PG_NAME) >/dev/null; exit $$status
 
+test-gateway: ## Real Caddy in front of fake services: every route reaches its service, headers forged by clients are dropped
+	podman build -q -t $(GW_IMAGE) -f gateway/Containerfile . >/dev/null
+	@podman stop $(GW_NAME) >/dev/null 2>&1 || true
+	podman run --rm -d --name $(GW_NAME) --network host -e PORT=8099 \
+	  -e ACCOUNT_UPSTREAM=127.0.0.1:9001 -e CATALOG_UPSTREAM=127.0.0.1:9002 -e INVENTORY_UPSTREAM=127.0.0.1:9003 \
+	  -e MARKETING_UPSTREAM=127.0.0.1:9004 -e SALES_UPSTREAM=127.0.0.1:9005 $(GW_IMAGE) >/dev/null
+	podman run --rm --network host -v $(CURDIR):/app -w /app $(IMAGE) sh -c '\
+	  port=9001; for s in $(SERVICES); do SVC=$$s php -S 127.0.0.1:$$port gateway/tests/fake-service.php >/dev/null 2>&1 & port=$$((port+1)); done; \
+	  until php -r "exit(@file_get_contents(\"http://127.0.0.1:8099/health\") === false ? 1 : 0);"; do sleep 1; done; \
+	  php gateway/tests/check.php'; \
+	  status=$$?; podman stop $(GW_NAME) >/dev/null; exit $$status
+
+token: ## Print a Keycloak access token (dev realm): make token [USER=user-test@example.com PASSWORD=gnango-dev]
+	@curl -fsS http://localhost:8080/realms/gnango/protocol/openid-connect/token \
+	  --data-urlencode grant_type=password --data-urlencode client_id=gnango-dev \
+	  --data-urlencode username=$(USER) --data-urlencode password=$(PASSWORD) \
+	  | sed -E 's/.*"access_token":"([^"]+)".*/\1/'
+
 stan: ## PHPStan level 8
 	$(PHP_RUN) vendor/bin/phpstan analyse --memory-limit=512M
 
@@ -42,7 +66,7 @@ cs-fix: ## Fix the code style
 
 check: cs stan test ## What CI runs first
 
-up: ## Start PostgreSQL, migrate and start the five services and their workers
+up: ## Start PostgreSQL, Keycloak (:8080), the five services, their workers and the gateway (http://localhost:8100)
 	$(COMPOSE) up --build -d
 
 up-observability: ## Same as up, plus Grafana (http://localhost:3000) receiving the traces, metrics and logs

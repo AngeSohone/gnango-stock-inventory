@@ -22,6 +22,7 @@ abstract class ApiTestCase extends TestCase
 
     protected function setUp(): void
     {
+        TestTokens::install();
         $this->kernel = $this->createKernel();
         $this->kernel->boot();
     }
@@ -55,15 +56,41 @@ abstract class ApiTestCase extends TestCase
         return [$response->getStatusCode(), is_array($decoded) ? $decoded : []];
     }
 
-    /** @return array<string, string> */
+    /**
+     * What the gateway forwards for a caller in a shop: their access token, and the shop and role account's authz found.
+     * `admin` is a platform administrator (realm role in the token, no shop).
+     *
+     * @return array<string, string>
+     */
     protected function as(string $role, ?string $shop = null, string $user = '0192e3a0-0000-7000-8000-000000000001'): array
     {
-        $headers = ['X-Gnango-User-Id' => $user, 'X-Gnango-Role' => $role];
+        if ($role === 'admin') {
+            return $this->signedIn($user, admin: true);
+        }
+        $headers = $this->signedIn($user) + ['X-Gnango-Role' => $role];
         if ($shop !== null) {
             $headers['X-Gnango-Shop-Id'] = $shop;
         }
 
         return $headers;
+    }
+
+    /**
+     * A signed-in user without a shop context (their shops, opening one, an invitation): only the token.
+     *
+     * @return array<string, string>
+     */
+    protected function signedIn(string $user, ?string $email = null, bool $verified = false, ?string $name = null, bool $admin = false): array
+    {
+        $claims = ['email_verified' => $verified, 'realm_access' => ['roles' => $admin ? ['default-roles-gnango', 'admin'] : ['default-roles-gnango']]];
+        if ($email !== null) {
+            $claims['email'] = $email;
+        }
+        if ($name !== null) {
+            $claims['name'] = $name;
+        }
+
+        return ['Authorization' => 'Bearer '.TestTokens::for($user, $claims)];
     }
 
     protected function events(): InMemoryEventBus
