@@ -21,10 +21,15 @@ use Gnango\Kernel\Persistence\DbalUnitOfWork;
 use Gnango\Kernel\Persistence\InMemoryUnitOfWork;
 use Gnango\Kernel\Persistence\OutboxEventBus;
 use Gnango\Kernel\Persistence\UnitOfWork;
+use Gnango\Kernel\Telemetry\HttpTelemetry;
+use Gnango\Kernel\Telemetry\Logger;
+use Gnango\Kernel\Telemetry\Telemetry;
+use Psr\Log\LoggerInterface;
 use Symfony\Bundle\FrameworkBundle\FrameworkBundle;
 use Symfony\Bundle\FrameworkBundle\Kernel\MicroKernelTrait;
 use Symfony\Component\Config\Loader\LoaderInterface;
 use Symfony\Component\DependencyInjection\ChildDefinition;
+use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 use Symfony\Component\HttpKernel\Kernel as BaseKernel;
@@ -64,9 +69,14 @@ abstract class ServiceKernel extends BaseKernel
             'php_errors' => ['log' => true],
             'router' => ['utf8' => true],
         ]);
+        $container->parameters()->set('env(LOG_LEVEL)', 'info');
         $container->services()
             ->set(HealthController::class)->args([$this->serviceName()])->public()
-            ->set(ApiExceptionListener::class)->autoconfigure()
+            ->set(ApiExceptionListener::class)->autowire()->autoconfigure()
+            ->set(HttpTelemetry::class)->autoconfigure()
+            // replaces the framework's logger: OpenTelemetry (Loki) + one line on stderr, with the trace id
+            ->set('logger', Logger::class)->args([$this->serviceName(), $this->environment === 'test' ? 'emergency' : '%env(LOG_LEVEL)%'])->public()
+            ->alias(LoggerInterface::class, 'logger')->public()
             ->set(GatewayActorResolver::class)->public()
             ->set(SystemClock::class)
             ->alias(Clock::class, SystemClock::class)->public();
@@ -74,6 +84,15 @@ abstract class ServiceKernel extends BaseKernel
         $config = $this->getProjectDir().'/config/services.php';
         if (is_file($config)) {
             $container->import($config);
+        }
+    }
+
+    /** Telemetry is set up from the environment once the kernel boots (in tests it stays off unless a test installs it). */
+    public function boot(): void
+    {
+        parent::boot();
+        if ($this->environment !== 'test') {
+            Telemetry::setUpFromEnvironment($this->serviceName());
         }
     }
 
@@ -105,6 +124,15 @@ abstract class ServiceKernel extends BaseKernel
 
     protected function build(ContainerBuilder $container): void
     {
+        // the router logs every request with its full URL (query strings may hold personal data): the request span says it
+        $container->addCompilerPass(new class implements CompilerPassInterface {
+            public function process(ContainerBuilder $container): void
+            {
+                if ($container->hasDefinition('router_listener')) {
+                    $container->getDefinition('router_listener')->replaceArgument(3, null);
+                }
+            }
+        });
         $container->registerForAutoconfiguration(PeriodicJob::class)->addTag('gnango.periodic_job');
         $container->registerAttributeForAutoconfiguration(
             AsEventHandler::class,

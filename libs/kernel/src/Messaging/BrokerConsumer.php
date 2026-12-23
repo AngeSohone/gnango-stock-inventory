@@ -6,6 +6,10 @@ namespace Gnango\Kernel\Messaging;
 
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
+use Gnango\Kernel\Telemetry\Telemetry;
+use OpenTelemetry\API\Metrics\CounterInterface;
+use OpenTelemetry\API\Trace\SpanKind;
+use OpenTelemetry\API\Trace\StatusCode;
 
 /**
  * Handles the events a service subscribed to. A delivery is claimed with FOR UPDATE SKIP LOCKED and a lease, so
@@ -16,10 +20,11 @@ use Doctrine\DBAL\Connection;
 final class BrokerConsumer
 {
     private bool $listening = false;
+    private ?CounterInterface $processed = null;
 
     /**
      * @param array<string, callable(array<string, mixed>): void> $handlers by event type
-     * @param (callable(string): void)|null                       $log
+     * @param (callable(string, bool): void)|null                 $log      a line, and whether it reports a failure
      */
     public function __construct(
         private readonly Connection $events,
@@ -101,10 +106,27 @@ final class BrokerConsumer
         });
     }
 
-    /** @param array<string, mixed> $envelope */
+    /**
+     * One CONSUMER span per delivery, in the producer's trace (`traceparent` of the envelope); the handler's SQL nests
+     * under it. `gnango.messages.processed` counts the outcomes (done, retry, dead) per event type.
+     *
+     * @param array<string, mixed> $envelope
+     */
     private function handle(int $seq, int $attempts, array $envelope): void
     {
         $type = (string) ($envelope['type'] ?? '');
+        $span = Telemetry::tracer('gnango.messaging')->spanBuilder($type.' process')
+            ->setSpanKind(SpanKind::KIND_CONSUMER)
+            ->setParent(Telemetry::extract($envelope))
+            ->setAttribute('messaging.system', 'postgresql')
+            ->setAttribute('messaging.operation.type', 'process')
+            ->setAttribute('messaging.destination.name', $this->service)
+            ->setAttribute('messaging.message.id', (string) ($envelope['id'] ?? ''))
+            ->setAttribute('messaging.message.delivery_attempt', $attempts)
+            ->setAttribute('gnango.shop_id', is_string($envelope['shopid'] ?? null) ? $envelope['shopid'] : '')
+            ->startSpan();
+        $scope = $span->activate();
+        $outcome = 'done';
         try {
             $handler = $this->handlers[$type] ?? null;
             if ($handler !== null) {
@@ -117,13 +139,21 @@ final class BrokerConsumer
             $this->say("{$this->service} handled {$type}");
         } catch (\Throwable $e) {
             $parked = $attempts >= $this->maxAttempts;
+            $outcome = $parked ? 'dead' : 'retry';
+            $span->recordException($e);
+            $span->setStatus(StatusCode::STATUS_ERROR, $e->getMessage());
             $this->events->executeStatement(
                 'UPDATE broker_deliveries SET state = ?, last_error = ?,
                  next_attempt_at = now() + make_interval(secs => CAST(? AS double precision)) WHERE consumer = ? AND seq = ?',
                 [$parked ? 'dead' : 'pending', mb_substr($e->getMessage(), 0, 500), $this->retryDelay, $this->service, $seq],
             );
-            $this->say("{$this->service} failed on {$type} (attempt {$attempts}".($parked ? ', parked' : '').'): '.$e->getMessage());
+            $this->say("{$this->service} failed on {$type} (attempt {$attempts}".($parked ? ', parked' : '').'): '.$e->getMessage(), true);
+        } finally {
+            $scope->detach();
+            $span->end();
         }
+        $this->processed ??= Telemetry::meter('gnango.messaging')->createCounter('gnango.messages.processed', '{message}', 'Event deliveries handled by the consumer, by outcome');
+        $this->processed->add(1, ['messaging.destination.name' => $this->service, 'gnango.event_type' => $type, 'gnango.outcome' => $outcome]);
     }
 
     /** Handled deliveries and events older than `$olderThanSeconds` go; pending and dead ones stay. */
@@ -152,10 +182,10 @@ final class BrokerConsumer
         $native->pgsqlGetNotify(\PDO::FETCH_ASSOC, $milliseconds);
     }
 
-    private function say(string $line): void
+    private function say(string $line, bool $error = false): void
     {
         if (is_callable($this->log)) {
-            ($this->log)($line);
+            ($this->log)($line, $error);
         }
     }
 }

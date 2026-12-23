@@ -8,7 +8,7 @@ COMPOSE ?= podman compose
 PG_NAME ?= gnango-php-test-pg
 
 .DEFAULT_GOAL := help
-.PHONY: help dev-image install test test-integration stan cs cs-fix check up down migrate worker $(addprefix run-,$(SERVICES))
+.PHONY: help dev-image install test test-integration stan cs cs-fix check up up-observability down migrate worker $(addprefix run-,$(SERVICES))
 
 help: ## List targets
 	@grep -hE '^[a-zA-Z_%-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -45,8 +45,11 @@ check: cs stan test ## What CI runs first
 up: ## Start PostgreSQL, migrate and start the five services and their workers
 	$(COMPOSE) up --build -d
 
+up-observability: ## Same as up, plus Grafana (http://localhost:3000) receiving the traces, metrics and logs
+	OTEL_EXPORTER_OTLP_ENDPOINT=http://lgtm:4318 $(COMPOSE) --profile observability up --build -d
+
 down: ## Stop everything
-	$(COMPOSE) down
+	$(COMPOSE) --profile observability down
 
 migrate: ## Apply a service's migrations: make migrate SERVICE=catalog DATABASE_URL=postgresql://...
 	$(PHP_RUN) php bin/migrate.php $(SERVICE)

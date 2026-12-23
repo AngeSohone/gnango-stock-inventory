@@ -6,6 +6,10 @@ x-service: &service
     APP_ENV: dev
     APP_DEBUG: "1"
     APP_SECRET: dev-secret-change-me
+    # traces, metrics and logs over OTLP (empty: nothing exported); with `make up-observability` they go to Grafana
+    OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    OTEL_TRACES_SAMPLE_RATIO: ${OTEL_TRACES_SAMPLE_RATIO:-1}
+    LOG_LEVEL: ${LOG_LEVEL:-info}
 
 services:
   postgres:
@@ -155,6 +159,13 @@ services:
     ports: ["8105:8000"]
     depends_on:
       migrate-sales: {condition: service_completed_successfully}
+
+  # Grafana with an OpenTelemetry collector, Tempo, Prometheus and Loki in one container (development only):
+  # http://localhost:3000, OTLP on 4318. Started by `make up-observability`.
+  lgtm:
+    image: docker.io/grafana/otel-lgtm:latest
+    profiles: ["observability"]
+    ports: ["3000:3000", "4318:4318"]
 
 volumes:
   pgdata:

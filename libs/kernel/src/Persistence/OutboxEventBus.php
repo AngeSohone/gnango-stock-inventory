@@ -10,6 +10,7 @@ use Gnango\Kernel\Event\DomainEvent;
 use Gnango\Kernel\Event\EventBus;
 use Gnango\Kernel\Event\Versioned;
 use Gnango\Kernel\Id\Ids;
+use Gnango\Kernel\Telemetry\Telemetry;
 
 /**
  * Transactional outbox: events are written as CloudEvents envelopes in the SAME transaction as the data that
@@ -45,6 +46,7 @@ final readonly class OutboxEventBus implements EventBus
         if ($event instanceof Versioned) {
             $envelope['aggregateversion'] = $event->aggregateVersion();
         }
+        $envelope += Telemetry::carrier(); // traceparent / tracestate: the consumer's span joins this trace
         $this->connection->executeStatement(
             'INSERT INTO outbox (id, routing_key, envelope, created_at) VALUES (?, ?, ?, ?)',
             [$envelope['id'], $event->type(), json_encode($envelope, JSON_THROW_ON_ERROR), $this->clock->now()->format('Y-m-d H:i:sP')],

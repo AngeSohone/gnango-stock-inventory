@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace Gnango\Kernel\Persistence;
 
+use Doctrine\DBAL\Configuration;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
+use Gnango\Kernel\Telemetry\DbalTracing;
 
 final class ConnectionFactory
 {
-    /** `postgresql://user:password@host:5432/dbname` (what `DATABASE_URL` holds); connects on first use. */
+    /** `postgresql://user:password@host:5432/dbname` (what `DATABASE_URL` holds); connects on first use, traced. */
     public static function create(string $url): Connection
     {
         if ($url === '') {
@@ -33,6 +35,7 @@ final class ConnectionFactory
             $params['password'] = rawurldecode($parts['pass']);
         }
 
-        return DriverManager::getConnection($params);
+        // every statement becomes a span of the current trace (see DbalTracing)
+        return DriverManager::getConnection($params, (new Configuration())->setMiddlewares([new DbalTracing()]));
     }
 }

@@ -12,6 +12,7 @@ use Gnango\Kernel\Messaging\OutboxRelay;
 use Gnango\Kernel\Messaging\PeriodicJobs;
 use Gnango\Kernel\Messaging\Worker;
 use Gnango\Kernel\Persistence\ConnectionFactory;
+use Psr\Log\LoggerInterface;
 
 require dirname(__DIR__).'/vendor/autoload.php';
 
@@ -26,12 +27,16 @@ $kernel->boot();
 $container = $kernel->getContainer();
 $service_db = $container->get(Connection::class);
 $events = ConnectionFactory::create((string) getenv('EVENTS_DATABASE_URL'));
-$log = static fn (string $line) => fwrite(STDOUT, date('c').' '.$line."\n");
+$logger = $container->get(LoggerInterface::class); // stderr + OpenTelemetry (Loki), with trace ids
+$log = static function (string $line, bool $error = false) use ($logger): void {
+    $error ? $logger->warning($line) : $logger->info($line);
+};
 $registry = $container->get(HandlerRegistry::class);
 $worker = new Worker(
     new OutboxRelay($service_db, new BrokerPublisher($events)),
     new BrokerConsumer($events, $service, $registry->callables(), log: $log),
     $container->get(PeriodicJobs::class)->all(),
+    $logger,
 );
 
 $stop = false;
